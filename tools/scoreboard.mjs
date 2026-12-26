@@ -76,7 +76,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (mode === '--preview') console.log(table(reports));
     else {
       const path = new URL('../README.md', import.meta.url);
-      const original = readFileSync(path, 'utf8');
+      // 严格解码，避免把区块外的坏字节写成替换字符。保留文件开头的 BOM。
+      const original = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path));
       const updated = update(original, reports);
       if (mode === '--check') {
         if (updated !== original) process.exitCode = 1;
