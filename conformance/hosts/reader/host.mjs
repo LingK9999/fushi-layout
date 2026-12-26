@@ -65,6 +65,7 @@ import {
 import { commandLine, resolveExecutable } from '../../reference/proc.mjs';
 import { anchorExpression, compareStudy, validBookmarks, validWindows, resumeBoot, restoredFromDisk } from './anchors.mjs';
 import { expandProfiles, variantId } from './profiles.mjs';
+import { matchesReopenSource } from './reopen.mjs';
 import { htmlDocumentMode, toStandardsMode } from './static_page.mjs';
 import { resolveGlyphMetrics } from '../../../crates/fl_engine/scripts/glyph_metrics.mjs';
 
@@ -668,7 +669,8 @@ async function renderPage(cdp, job) {
       if (reply.exceptionDetails || !reply.result?.value) throw new Error('无法读取阅读器学习单位');
       study = reply.result.value;
     }
-    const tree = job.offsets ? '{}' : await evaluateString(cdp, sid, EXTRACT_JS);
+    // 仅冷启动重放须额外取本次正文，核对同一批静态页中重复段落的来源。普通抽样仍跳过。
+    const tree = job.offsets && !job.initialOnly ? '{}' : await evaluateString(cdp, sid, EXTRACT_JS);
     const compat = await cdp.send('Runtime.evaluate', { expression: 'document.compatMode', returnByValue: true }, sid);
     const features = job.features ? JSON.parse(await evaluateString(cdp, sid, FEATURES_JS)) : null;
     const frozen = job.freeze ? JSON.parse(await evaluateString(cdp, sid, FREEZE_JS)) : null;
@@ -1461,7 +1463,7 @@ async function reopen(cdp, out, manifest, receipt) {
     const render = readJson(join(dir, 'render.json'));
     const base = readJson(join(dir, 'baseline.json'));
     assertSameRender(render, base);
-    if (!record || !profile?.staticPage || chapter.index !== section || !render.ok ||
+    if (!record || !profile?.staticPage || chapter.index !== section || !render.ok || render.reference !== 'ok' ||
         render.caseId !== caseId || base.caseId !== caseId || record.version !== render.version)
       throw new Error('重开记录与参考版本不一致');
     const served = chapter.served[id];
@@ -1472,6 +1474,9 @@ async function reopen(cdp, out, manifest, receipt) {
     });
     if (!live.restored || live.errors.length || live.problems.length ||
         !restoredFromDisk(record, live.study, chapter.study.total)) throw new Error(`旧阅读器重开未命中 ${caseId}`);
+    const reference = readJson(join(dir, 'frozen.json'));
+    if (!matchesReopenSource(reference, live.root, live.study.points[0], caseId, variantId(profile), manifest.chromium))
+      throw new Error(`重开正文与原始章节不一致 ${caseId}`);
     report.passed++;
   }
   report.complete = true;
