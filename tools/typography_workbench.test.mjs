@@ -284,6 +284,41 @@ test('analyzeLayoutDump 拒绝旧版 schema 或缺失 root 的转储', () => {
   assert.throws(() => analyzeLayoutDump({ schema: 'fl-tree/1', root: {} }), /fl-tree\/2/);
 });
 
+test('字素矩形有宽度时，零宽格式控制符也不产生词间空格或正文簇', () => {
+  const analyze = (clusters) => analyzeLayoutDump({ root: {
+    tag: 'p', rect: { x: 0, y: 0, width: 100, height: 30 },
+    texts: [{ clusters }],
+  } });
+  // 实排中 NBSP 后的零宽控制符可与下一个字重叠 1/64 px。
+  const left = makeCluster(0, '山', 0, 0, 20);
+  const nbsp = makeCluster(1, '\u00a0', 20, 0, 4.5);
+  const right = makeCluster(3, '泉', 24.5, 0, 20);
+  const reference = analyze([left, nbsp, right]);
+  assert.deepEqual(reference.spacingGaps.map((gap) => gap.gapPx), [4.5]);
+  for (const text of ['\ufeff', '\u200b', '\u2060', '\u200b\ufeff\u2060']) {
+    const control = makeCluster(2, text, 24.5, 0, 1 / 64);
+    const result = analyze([left, nbsp, control, right]);
+    assert.deepEqual(result, reference);
+    assert.equal(analyze([control]).metrics.lineCount, 0);
+  }
+});
+
+test('排除控制符时保留同宽的实际空格、未折叠空格与相邻正文之间的空隙', () => {
+  const analyze = (middle) => analyzeLayoutDump({ root: {
+    tag: 'p', rect: { x: 0, y: 0, width: 100, height: 30 },
+    texts: [{ clusters: [
+      makeCluster(0, '山', 0, 0, 20), ...middle, makeCluster(4, '泉', 30, 0, 20),
+    ] }],
+  } });
+  const spaces = analyze([
+    makeCluster(1, ' ', 20, 0, 1 / 64), makeCluster(2, ' ', 21, 0, 0),
+    makeCluster(3, ' ', 22, 0, 8),
+  ]);
+  assert.deepEqual(spaces.spacingGaps.map((gap) => gap.gapPx), [1 / 64, 8]);
+  const gap = analyze([makeCluster(1, '\u2060', 20, 0, 1 / 64)]);
+  assert.deepEqual(gap.spacingGaps.map((g) => [g.kind, g.gapPx]), [['inter-cluster', 10]]);
+});
+
 test('renderWorkbenchHtml 生成自包含交互式 SVG 叠加层报告并严格防 XSS 转义', () => {
   const baseDump = createBaselineDump();
   baseDump.meta.engine = 'legacy<script>alert(1)</script>';
