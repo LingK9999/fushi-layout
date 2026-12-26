@@ -4,6 +4,40 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {loadCases} from '../conformance/corpus/wpt/wpt_manifest.mjs';
 
+// 只比对报告中可追溯的明细。通过的阻断项没有逐项记录，仍须同轮执行 critical check。
+function verifyReportedRows(report, results) {
+  const key = (level, group, id) => JSON.stringify([level, group, id]);
+  const byCase = new Map();
+  for (const row of [...report.regressions, ...report.unpassed_entries]) {
+    byCase.set(key(row.level, row.group, row.case_id), {variants:new Map(), passed:0, failed:0});
+  }
+  for (const row of results) {
+    const item = byCase.get(key(row.level, row.group, row.id));
+    if (!item) continue;
+    assert.ok(!item.variants.has(row.variant), '重复的关键检查 ' + row.id);
+    assert.ok(Number.isSafeInteger(row.failedPixels) && row.failedPixels >= 0);
+    assert.equal(row.pass, row.failedPixels === 0);
+    item.variants.set(row.variant, row.failedPixels);
+    if (row.pass) item.passed++;
+    else item.failed++;
+  }
+  for (const row of report.regressions) {
+    const item = byCase.get(key(row.level, row.group, row.case_id));
+    const pixels = item.variants.get(row.variant);
+    assert.ok(pixels > 0 && pixels === row.failed_pixels,
+      'L2 差异与本次检查不一致 ' + row.case_id + '@' + row.variant);
+    item.variants.delete(row.variant);
+    item.failed--;
+  }
+  // 单列追踪只记录数量，同一用例可以分组登记。扣除已匹配的 L2 后分别核对通过和失败数下界。
+  for (const entry of report.unpassed_entries) {
+    const item = byCase.get(key(entry.level, entry.group, entry.case_id));
+    item.passed -= entry.passed_variants;
+    item.failed -= entry.failed_variants;
+    assert.ok(item.passed >= 0 && item.failed >= 0, '单列追踪项与本次检查不一致 ' + entry.case_id);
+  }
+}
+
 export function verifyRun(status, report, checks, baseline, actual, cases) {
   assert.ok(status === 0 || status === 1, '关键清单检查工具失败');
   assert.equal(report.ok, status === 0);
@@ -28,6 +62,7 @@ export function verifyRun(status, report, checks, baseline, actual, cases) {
     assert.equal(row.pass, row.failedPixels === 0);
   }
   assert.equal(expected.size, 0, '漏跑自绘用例 ' + [...expected].join(', '));
+  verifyReportedRows(report, checks.results);
   for (const [key, cell] of Object.entries(baseline.cells)) {
     assert.ok(actual.cells[key]?.total >= cell.total, '缺少对照样本 ' + key);
   }
