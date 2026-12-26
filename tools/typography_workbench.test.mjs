@@ -1,7 +1,7 @@
 // 阶段 5 C 泳道排版美学并排对比工作台（typography_workbench.mjs）单元测试。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -378,5 +378,76 @@ test('parseCliArgs 与离线 runCli 端到端生成报告并在结束时清理�
     assert.ok(report.includes('0.000 px'));
   } finally {
     rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+// CHROME 指向本机 Chromium。报告和测试用例均在内存中生成。
+const chrome = process.env.CHROME ?? '';
+
+test('工作台窄屏与缩放时页面不横溢，保留完整表格、图层命中和宽屏双栏', {
+  skip: !existsSync(chrome) && '需要 CHROME',
+}, async (t) => {
+  const { Cdp, createPageTarget, evaluateString, launch, waitEmulatedMetrics } =
+    await import('../conformance/reference/extract.mjs');
+  const { proc, transport, profile } = await launch(chrome, 30000);
+  t.after(async () => {
+    transport.close();
+    proc.kill();
+    if (proc.exitCode === null && proc.signalCode === null) await new Promise(resolve => proc.once('exit', resolve));
+    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const cdp = await Cdp.connect(transport, 30000);
+  const targetId = await createPageTarget(cdp);
+  const { sessionId: sid } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const evaluate = (/** @type {string} */ js) => evaluateString(cdp, sid, js);
+  const rect = { x: 0, y: 0, width: 360, height: 640 };
+  const clusters = [270, 325].map(x => ({ text: '字', rects: [{ x, y: 20, width: 20, height: 20 }] }));
+  const side = { dump: { schema: 'fl-tree/2', root: { tag: 'p', rect, texts: [{ clusters }] } } };
+  const html = renderWorkbenchHtml({
+    cases: [{ name: 'sample'.repeat(32), baseline: side, publication: side }],
+  });
+  await evaluate(`document.open(); document.write(${JSON.stringify(html)}); document.close(); "ok"`);
+  for (const [width, zoom] of [[320, 1], [390, 1], [500, 1.25], [640, 2], [1280, 1]]) {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false }, sid);
+    await waitEmulatedMetrics(cdp, sid, { vw: width, vh: 800, dpr: 1 });
+    const state = JSON.parse(await evaluate(`(() => {
+      document.documentElement.style.zoom = ${zoom};
+      window.scrollTo(0, 0);
+      const grid = document.querySelector('.compare-grid');
+      const [first, second] = grid.children;
+      const table = document.querySelector('table');
+      const container = table.parentElement;
+      container.scrollLeft = container.scrollWidth;
+      const endVisible = table.getBoundingClientRect().right <= container.getBoundingClientRect().right + 1;
+      const button = document.querySelector('[data-toggle=heatmap]').getBoundingClientRect();
+      return JSON.stringify({
+        width: innerWidth, overflow: document.documentElement.scrollWidth - innerWidth,
+        gridOverflow: grid.scrollWidth - grid.clientWidth, endVisible,
+        columns: first.offsetTop === second.offsetTop ? 2 : 1,
+        x: button.x + button.width / 2, y: button.y + button.height / 2,
+      });
+    })()`));
+    assert.equal(state.width, width);
+    assert.equal(state.overflow, 0, `视口 ${width}，缩放 ${zoom}`);
+    assert.equal(state.gridOverflow, 0);
+    assert.ok(state.endVisible);
+    assert.equal(state.columns, width === 1280 ? 2 : 1);
+    for (const hidden of [true, false]) {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await cdp.send('Input.dispatchMouseEvent', {
+          type, x: state.x, y: state.y, button: 'left', clickCount: 1,
+        }, sid);
+      }
+      assert.equal(await evaluate("String(document.querySelector('[data-layer=heatmap]').getClientRects().length === 0)"),
+        String(hidden));
+    }
+    // 用原始 CSS 坐标推算热区中心。滚动只改变纵坐标，不能靠横向滚动移入视口。
+    assert.equal(await evaluate(`(() => {
+      const stage = document.querySelector('.stage');
+      window.scrollBy(0, stage.getBoundingClientRect().top - 50);
+      const r = stage.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width * 307.5 / 360, r.y + r.height * 30 / 640);
+      return String(hit?.classList.contains('heat-cell'));
+    })()`), 'true');
   }
 });

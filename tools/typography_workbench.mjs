@@ -683,6 +683,7 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
         <h2>${caseName}</h2>
         ${description}
       </header>
+      <div class="metrics-scroll" role="region" aria-label="排版指标，可横向滚动" tabindex="0">
       <table class="metrics-table" aria-label="V2 排版量化指标对比表">
         <thead>
           <tr>
@@ -719,6 +720,7 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
           </tr>
         </tbody>
       </table>
+      </div>
       <div class="compare-grid">
         ${renderPanel(item.baseline, baseAnalysis, '归档 WebView / 贪心基线')}
         ${renderPanel(item.publication, pubAnalysis, 'fushi-layout 出版级模式')}
@@ -762,6 +764,7 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
     border: 1px solid var(--border);
     border-radius: 10px;
   }
+  .topbar h1, .case-header, .panel-head { overflow-wrap: anywhere; }
   .topbar h1 { margin: 0; font-size: 20px; }
   .controls { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-size: 14px; }
   .controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
@@ -776,11 +779,12 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
   }
   .case-header h2 { margin: 0 0 6px; font-size: 17px; }
   .case-desc { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  .metrics-scroll { overflow-x: auto; margin-bottom: 16px; }
   .metrics-table {
     width: 100%;
+    min-width: 32rem;
     border-collapse: collapse;
     font-size: 13px;
-    margin-bottom: 16px;
   }
   .metrics-table th, .metrics-table td {
     text-align: left;
@@ -800,7 +804,7 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
   .badge.neutral { background: #edf1f6; color: #465463; }
   .compare-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
     gap: 16px;
   }
   .panel {
