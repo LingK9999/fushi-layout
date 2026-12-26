@@ -94,16 +94,33 @@ function extractGlyphBaselines(displayListOrFrame) {
     if (item?.op !== 'glyph_run') continue;
     const fontSize = Number.isFinite(item.font_size) ? item.font_size : 0;
     if (Number.isFinite(item.baseline_y)) {
-      runs.push({ baselineY: item.baseline_y, fontSize });
+      runs.push({ baselineY: item.baseline_y, fontSize, order: runs.length });
     } else if (Array.isArray(item.glyphs) && item.glyphs.length > 0) {
       // fl-display/2 的横向 glyph_run 每个字形原点 y 即行基线坐标。
       const ys = item.glyphs.map((g) => g?.y).filter(Number.isFinite);
       if (ys.length > 0) {
-        runs.push({ baselineY: median(ys), fontSize });
+        runs.push({ baselineY: median(ys), fontSize, order: runs.length });
       }
     }
   }
-  return runs;
+  return runs.sort((a, b) => a.baselineY - b.baselineY);
+}
+
+/**
+ * 返回首个满足 baselineY >= minY 的下标，找不到时返回数组长度。各行独立查询，重叠区间可以复用同一条基线。
+ * @param {{baselineY: number}[]} runs
+ * @param {number} minY
+ * @returns {number}
+ */
+function lowerBoundBaseline(runs, minY) {
+  let lo = 0;
+  let hi = runs.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (runs[mid].baselineY < minY) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** 根据像素间距与参考字宽判定字距拉伸热力等级（`normal` / `loose` / `overstretched`）。 */
@@ -311,9 +328,15 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
       // 优先匹配显示列表 / Frame 中落在该行纵向区间内、字号最大的正文基线。
       let baselineY = null;
       let bestFontSize = -1;
-      for (const run of glyphRuns) {
-        if (run.baselineY >= topY - 2.0 && run.baselineY <= bottomY + 2.0 && run.fontSize >= bestFontSize) {
+      let bestOrder = -1;
+      const first = lowerBoundBaseline(glyphRuns, topY - 2.0);
+      for (let i = first; i < glyphRuns.length; i++) {
+        const run = glyphRuns[i];
+        if (run.baselineY > bottomY + 2.0) break;
+        // 等字号仍取原绘制顺序中的最后一项，不能按排序后的 y 决定。
+        if (run.fontSize > bestFontSize || (run.fontSize === bestFontSize && run.order > bestOrder)) {
           bestFontSize = run.fontSize;
+          bestOrder = run.order;
           baselineY = run.baselineY;
         }
       }
