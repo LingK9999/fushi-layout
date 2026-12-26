@@ -295,7 +295,11 @@ test('字素矩形有宽度时，零宽格式控制符也不产生词间空格�
   const right = makeCluster(3, '泉', 24.5, 0, 20);
   const reference = analyze([left, nbsp, right]);
   assert.deepEqual(reference.spacingGaps.map((gap) => gap.gapPx), [4.5]);
-  for (const text of ['\ufeff', '\u200b', '\u2060', '\u200b\ufeff\u2060']) {
+  const controls = [
+    '\ufeff', '\u200b', '\u2060', '\u200b\ufeff\u2060',
+    '\u200c', '\u200d', '\u061c', '\u200e', '\u202a\u202c', '\u2067\u2069',
+  ];
+  for (const text of controls) {
     const control = makeCluster(2, text, 24.5, 0, 1 / 64);
     const result = analyze([left, nbsp, control, right]);
     assert.deepEqual(result, reference);
@@ -317,6 +321,28 @@ test('排除控制符时保留同宽的实际空格、未折叠空格与相邻�
   assert.deepEqual(spaces.spacingGaps.map((gap) => gap.gapPx), [1 / 64, 8]);
   const gap = analyze([makeCluster(1, '\u2060', 20, 0, 1 / 64)]);
   assert.deepEqual(gap.spacingGaps.map((g) => [g.kind, g.gapPx]), [['inter-cluster', 10]]);
+});
+
+test('真实空白与连写字符共簇时仍算空格，其他可见字符继续参与测量', () => {
+  const analyze = (space, text) => analyzeLayoutDump({ root: {
+    tag: 'p', rect: { x: 0, y: 0, width: 100, height: 30 },
+    texts: [{ clusters: [
+      makeCluster(0, '山', 0, 0, 20),
+      makeCluster(1, space, 20, 0, 4.5),
+      makeCluster(3, text, 24.5, 0, 20),
+    ] }],
+  } });
+  for (const space of [' ', '\u00a0']) {
+    for (const joiner of ['\u200c', '\u200d']) {
+      const mixed = analyze(space + joiner, 'ب' + joiner);
+      assert.deepEqual(mixed, analyze(space, 'ب'));
+      assert.deepEqual(mixed.spacingGaps.map((gap) => [gap.kind, gap.gapPx]), [['space', 4.5]]);
+    }
+  }
+  const emoji = analyze('\u00a0', '👩\u200d💻');
+  assert.equal(emoji.lines[0].clusterCount, 3);
+  assert.equal(emoji.lines[0].contentWidth, 44.5);
+  assert.equal(analyze(' ', '\u00ad').lines[0].contentWidth, 44.5);
 });
 
 test('renderWorkbenchHtml 生成自包含交互式 SVG 叠加层报告并严格防 XSS 转义', () => {

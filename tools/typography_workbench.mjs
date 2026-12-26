@@ -263,12 +263,13 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
       for (const run of node.texts) {
         for (const cluster of run?.clusters ?? []) {
           const text = String(cluster?.text ?? '');
-          // 零宽格式控制符也可能导出正宽矩形。按整簇文本排除，保留真实窄空格和 NBSP。
-          if (/^[\u200b\u2060\ufeff]+$/u.test(text)) continue;
+          // 控制符可能带正宽矩形，也可能与空格共簇。仅在判断正文与空白时去掉它们。
+          const spacingText = text.replace(/[\u200b-\u200d\u2060\ufeff\p{Bidi_Control}]/gu, '');
+          if (text && !spacingText) continue;
           const rects = Array.isArray(cluster?.rects) ? cluster.rects : [];
           for (const r of rects) {
             if (!isFiniteRect(r) || r.width <= 0 || r.height <= 0) continue;
-            const isSpace = text.trim().length === 0;
+            const isSpace = spacingText.trim().length === 0;
             bucket.clusters.push({ text, rect: r, isSpace, tag, ruby: nextRuby });
           }
         }
