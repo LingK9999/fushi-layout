@@ -14,7 +14,7 @@ const collect = '(' + function collect(root, attr) {
   const selection = getSelection();
   const records = [];
   const paths = new Map();
-  const point = (n, offset) => n?.nodeType === Node.TEXT_NODE
+  const point = (n, offset) => n?.nodeType === Node.TEXT_NODE && paths.has(n.parentElement)
     ? [paths.get(n.parentElement), [...n.parentElement.childNodes].indexOf(n), offset] : null;
   let unsupported = false;
   // 行尾可能位于尚未采样的后代或兄弟节点，先为整棵树建立索引。
@@ -90,7 +90,7 @@ export function browserRows({ unsupported, records }, dump) {
   let previous;
   for (const r of records) {
     const id = key(r.start), first = glyphs.get(id);
-    if (!r.finish || !first || first.text !== r.selected ||
+    if (!r.start || !r.finish || !first || first.text !== r.selected ||
         key(r.end) !== key([r.start[0], r.start[1], r.start[2] + first.text.length])) {
       issues.add('无法唯一确定行首字素');
     }
@@ -110,8 +110,12 @@ export function browserRows({ unsupported, records }, dump) {
 export function nativeRows({ trace, dump }) {
   const issues = new Set(), rows = [], nodes = new Map(), all = [];
   for (const [id, path, index] of trace.nodes) {
-    const box = (path ? path.split('/') : []).reduce((b, k) => b.children[k], dump.root);
-    const run = box.texts.find(t => t.node_index === index);
+    const box = (path ? path.split('/') : []).reduce((b, k) => b?.children?.[k], dump.root);
+    const run = box?.texts?.find(t => t.node_index === index);
+    if (!run) {
+      issues.add('源文本节点无法定位');
+      continue;
+    }
     nodes.set(id, run.clusters.map(c => {
       if (!c.rects.some(r => r.width > 0 && r.height > 0)) return null;
       const point = [path, index, c.offset];

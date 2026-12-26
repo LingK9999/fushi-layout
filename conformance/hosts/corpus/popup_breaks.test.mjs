@@ -58,3 +58,24 @@ test('源节点缺测和单行内的乱序不能仅靠总数通过', () => {
   assert.equal(partial.breaks, undefined);
   assert.equal(native([[glyph(2), glyph(0)]]).breaks, undefined);
 });
+
+test('原生轨道找不到源路径或文本节点时记录缺测', () => {
+  for (const node of [[1, '9', 0], [1, '', 9]]) {
+    const result = nativeRows({ dump, trace: { sources: 2, nodes: [node], lines: [[0, 0, [glyph(0), glyph(2)]]] } });
+    assert.ok(result.issues.includes('源文本节点无法定位'));
+    assert.equal(result.breaks, undefined);
+  }
+});
+
+test('两端分别采集到相同行数时仍保留不同的断点', () => {
+  const extended = { ...run, clusters: [...run.clusters, { offset: 4, rects: [{ width: 10, height: 10 }] }] };
+  const tree = { root: { path: '', texts: [extended] } };
+  const first = select('𠮷', 0);
+  const second = { ...select('中', 3), finish: point(5) };
+  const reference = browserRows({ records: [first, second, { ...second, at: point(4), text: '。' }] }, tree);
+  const actual = nativeRows({ dump: tree, trace: {
+    sources: 2, nodes: [[1, '', 0]], lines: [[0, 0, [glyph(0), glyph(2)]], [0, 1, [glyph(3)]]],
+  } });
+  assert.deepEqual(reference.breaks, { lines: [point(0), point(3)], columns: [point(0)] });
+  assert.deepEqual(actual.breaks, { lines: [point(0), point(4)], columns: [point(0)] });
+});
