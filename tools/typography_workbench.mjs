@@ -533,6 +533,33 @@ function resolveImageSrc(side) {
   return null;
 }
 
+/** 计算层为无样本保留数值回退。报告只在有观测依据时显示和比较这些值。 */
+function reportMetrics(analysis) {
+  const m = analysis.metrics ?? {};
+  const lineCount = analysis.lines?.length ?? m.lineCount;
+  const hasLines = Number.isSafeInteger(lineCount) && lineCount > 0;
+  // 至少两个行距才能比较均匀度。多个段落的总行数不一定能代表实际参与统计的间隔数。
+  const intervals = analysis.lineSteps?.length ?? (lineCount - 1);
+  return {
+    ...m,
+    lineCount: fmtCount(lineCount),
+    lineStepStdDev: hasLines && intervals >= 2 ? m.lineStepStdDev : undefined,
+    avgFillRatio: hasLines && Number.isFinite(m.avgFillRatio) ? m.avgFillRatio : undefined,
+    maxStretchPx: hasLines ? m.maxStretchPx : undefined,
+  };
+}
+
+function fmtCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? String(value) : '—';
+}
+
+function stretchCell(metrics) {
+  if (!Number.isFinite(metrics.maxStretchPx)) return '—';
+  const counts = metrics.spacingCounts;
+  const ratio = Number.isFinite(metrics.maxStretchRatio) ? `${fmtNum(metrics.maxStretchRatio)}x` : '—';
+  return `${fmtNum(metrics.maxStretchPx)} px (${ratio} · 过松 ${fmtCount(counts?.overstretched)} / 偏松 ${fmtCount(counts?.loose)})`;
+}
+
 function fmtNum(n, digits = 2) {
   return Number.isFinite(n) ? n.toFixed(digits) : '—';
 }
@@ -542,6 +569,9 @@ function fmtPct(ratio) {
 }
 
 function deltaBadge(baseVal, pubVal, lowerIsBetter) {
+  if (!Number.isFinite(baseVal) || !Number.isFinite(pubVal)) {
+    return '<span class="badge neutral">样本不足</span>';
+  }
   const diff = pubVal - baseVal;
   if (Math.abs(diff) < 1e-6) {
     return '<span class="badge neutral">持平</span>';
@@ -675,8 +705,8 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
       : '';
     const baseAnalysis = resolveSideAnalysis(item.baseline);
     const pubAnalysis = resolveSideAnalysis(item.publication);
-    const bm = baseAnalysis.metrics;
-    const pm = pubAnalysis.metrics;
+    const bm = reportMetrics(baseAnalysis);
+    const pm = reportMetrics(pubAnalysis);
 
     return `<section class="case-card" data-case-index="${idx}">
       <header class="case-header">
@@ -695,8 +725,8 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
         <tbody>
           <tr>
             <td>行距均匀度标准差（lineStepStdDev，越低越稳）</td>
-            <td>${fmtNum(bm.lineStepStdDev, 3)} px</td>
-            <td>${fmtNum(pm.lineStepStdDev, 3)} px</td>
+            <td>${Number.isFinite(bm.lineStepStdDev) ? fmtNum(bm.lineStepStdDev, 3) + ' px' : '—'}</td>
+            <td>${Number.isFinite(pm.lineStepStdDev) ? fmtNum(pm.lineStepStdDev, 3) + ' px' : '—'}</td>
             <td>${deltaBadge(bm.lineStepStdDev, pm.lineStepStdDev, true)}</td>
           </tr>
           <tr>
@@ -707,14 +737,14 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
           </tr>
           <tr>
             <td>最大字距拉伸（maxStretchPx / 拉伸倍率）</td>
-            <td>${fmtNum(bm.maxStretchPx, 2)} px (${fmtNum(bm.maxStretchRatio, 2)}x · 过松 ${bm.spacingCounts.overstretched} / 偏松 ${bm.spacingCounts.loose})</td>
-            <td>${fmtNum(pm.maxStretchPx, 2)} px (${fmtNum(pm.maxStretchRatio, 2)}x · 过松 ${pm.spacingCounts.overstretched} / 偏松 ${pm.spacingCounts.loose})</td>
+            <td>${stretchCell(bm)}</td>
+            <td>${stretchCell(pm)}</td>
             <td>${deltaBadge(bm.maxStretchPx, pm.maxStretchPx, true)}</td>
           </tr>
           <tr>
             <td>Ruby 探出区间 / 悬挂标点（overhang / hanging）</td>
-            <td>${bm.overhangCount} 处探出 / ${bm.hangingCount} 处悬挂</td>
-            <td>${pm.overhangCount} 处探出 / ${pm.hangingCount} 处悬挂</td>
+            <td>${fmtCount(bm.overhangCount)} 处探出 / ${fmtCount(bm.hangingCount)} 处悬挂</td>
+            <td>${fmtCount(pm.overhangCount)} 处探出 / ${fmtCount(pm.hangingCount)} 处悬挂</td>
             <td><span class="badge neutral">行数 ${bm.lineCount} → ${pm.lineCount}</span></td>
           </tr>
         </tbody>

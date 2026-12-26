@@ -380,3 +380,47 @@ test('parseCliArgs 与离线 runCli 端到端生成报告并在结束时清理�
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('多用例报告区分空页、间隔不足和有实测依据的零差值', () => {
+  const side = (n) => ({ dump: {
+    schema: 'fl-tree/2',
+    root: { tag: 'body', path: '', rect: { x: 0, y: 0, width: 100, height: 200 },
+      texts: [{ node_index: 0, clusters: [0, 30, 60, 100].slice(0, n).map(
+        (y, i) => makeCluster(i, '文', 0, y, 20)) }] },
+  } });
+  const empty = analyzeLayoutDump(side(0).dump);
+  assert.equal(empty.metrics.avgFillRatio, 0);
+  const full = side(3);
+  const cases = [0, 1, 2, 3].map((n) => ({ baseline: side(4), publication: side(n) }));
+  cases.push({ baseline: full, publication: full }, { baseline: side(0), publication: full });
+  const html = renderWorkbenchHtml({ cases });
+  const tables = [...html.matchAll(/<tbody>([\s\S]*?)<\/tbody>/g)].map((m) => m[1]);
+  assert.equal(tables.length, cases.length);
+  for (const i of [0, 5]) {
+    assert.equal(tables[i].match(/>样本不足</g)?.length ?? 0, 3);
+    assert.doesNotMatch(tables[i], /持平|优于基线|需关注/);
+  }
+  for (const i of [1, 2]) assert.equal(tables[i].match(/>样本不足</g)?.length ?? 0, 1);
+  assert.match(tables[3], /优于基线/);
+  assert.equal(tables[4].match(/>持平</g)?.length ?? 0, 3);
+  assert.throws(() => renderWorkbenchHtml({ cases: [{ baseline: full }] }), /缺少/);
+});
+
+test('预分析数据缺失或非有限时不把指标强转为零，其他项仍可比较', () => {
+  const analysis = analyzeLayoutDump(createPublicationDump(), createPublicationFrame());
+  const render = (metrics) => renderWorkbenchHtml({ cases: [{
+    baseline: { analysis }, publication: { analysis: { ...analysis, metrics } },
+  }] });
+  const partial = render({ ...analysis.metrics, lineStepStdDev: undefined,
+    avgFillRatio: null, maxStretchPx: NaN });
+  assert.equal(partial.match(/>样本不足</g)?.length ?? 0, 3);
+  assert.doesNotMatch(partial, /需关注|优于基线|持平|— px/);
+  assert.equal(render({ ...analysis.metrics, avgFillRatio: Infinity }).match(/>持平</g)?.length ?? 0, 2);
+  const short = renderWorkbenchHtml({ cases: [{
+    baseline: { analysis }, publication: { analysis: { ...analysis, lineSteps: [36] } },
+  }] });
+  assert.equal(short.match(/>样本不足</g)?.length ?? 0, 1);
+  const missing = render(undefined);
+  assert.equal(missing.match(/>样本不足</g)?.length ?? 0, 3);
+  assert.doesNotMatch(missing, /undefined|NaN|— px/);
+});
