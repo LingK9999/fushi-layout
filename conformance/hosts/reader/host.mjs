@@ -38,10 +38,12 @@
 // 退出码：0 成功；1 有用例渲染失败；2 用法错误或工具错误。
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   ALLOWED_LOCAL_SCHEMES,
@@ -926,9 +928,26 @@ async function render(argv) {
  * @returns {any[]}
  */
 function diffDumps(differ, ref, act) {
-  const r = run(differ, ['diff', ref, act]);
+  return parseDiffResult(run(differ, ['diff', ref, act]));
+}
+
+/**
+ * 默认 diff 以容差过滤后的差异数组是否为空决定退出码。两者矛盾时不能建立可供重新归类的基线。
+ * @param {{status: number | null, stdout: string, stderr: string}} r
+ * @returns {any[]}
+ */
+export function parseDiffResult(r) {
   if (r.status !== 0 && r.status !== 1) throw new Error(`fl-conformance diff 异常退出 ${r.status}：${redact(r.stderr)}`);
-  return JSON.parse(r.stdout);
+  let mism;
+  try {
+    mism = JSON.parse(r.stdout);
+  } catch {
+    throw new Error('fl-conformance diff 输出不是有效 JSON');
+  }
+  if (!Array.isArray(mism) || (r.status === 0) !== (mism.length === 0)) {
+    throw new Error('fl-conformance diff 退出码与差异数组不符，请检查 --differ');
+  }
+  return mism;
 }
 
 // 归类优先级：越靠前越「根源」（同一章节命中多个机制时取最靠前者作主因）。
@@ -1035,6 +1054,30 @@ export function classifyDiff(mism, features, refRoot) {
 }
 
 /**
+ * 同一渲染可以重复运行 baseline。条数和种类相同的两份差异仍可能有不同的路径或几何值。
+ * 原差异文件保持数组格式，归属与内容摘要只记在本机 baseline.json 的对应结果上。
+ * @param {{ caseId: string, version: string, refName: string }} source
+ * @param {any[]} mism
+ * @param {Record<string, string[]>} features
+ * @param {any} root
+ * @param {any} [previous] 重新归类只允许更新机制，不能改变原比对事实。
+ * @returns {ReturnType<typeof classifyDiff> & { diffHash: string }}
+ */
+export function classifyBaselineDiff(source, mism, features, root, previous) {
+  const invalid = '差异与当前对照结果不符，请重新执行 baseline';
+  if (!Array.isArray(mism)) throw new Error(invalid);
+  const diffHash = createHash('sha256')
+    .update(JSON.stringify([source.caseId, source.version, source.refName, mism])).digest('hex');
+  // 旧结果只有零差异时能唯一还原原数组。非空差异缺少摘要，不能仅凭统计量推断来源。
+  const legacyEmpty = previous?.diffHash === undefined && mism.length === 0;
+  if (previous && !legacyEmpty && previous.diffHash !== diffHash) throw new Error(invalid);
+  const next = classifyDiff(mism, features, root);
+  if (previous && (previous.pass !== next.pass || previous.mismatches !== next.mismatches ||
+      !isDeepStrictEqual(previous.kinds, next.kinds))) throw new Error(invalid);
+  return { ...next, diffHash };
+}
+
+/**
  * 引擎失败归类。fl-engine 没有结构化错误码（失败一律退出 2、stderr 是自由文本），所以不匹配报错文字：
  * 退出码 101（Rust panic）记 panic；去掉引擎加载不了的 @font-face 后的诊断变体能让引擎跑通，才确认
  * 是字体所致、记 font-face（只看页面里有这类 @font-face 不够：别的原因的失败也会被算进去）；其余记 other。
@@ -1061,7 +1104,7 @@ export function isEngineError(r) {
  * 引擎渲染 [input]，与参考端 L1（[refName].json）比对并按机制归类。
  * @param {{ engineBin: string, differ: string, hyphen: string | undefined, glyphMetrics: string }} tools
  * @param {import('./profiles.mjs').Profile} p
- * @param {{ caseId: string, input: string, dir: string, refName: string, featuresName: string, fontFaceConfirmed: boolean }} c
+ * @param {{ caseId: string, version: string, input: string, dir: string, refName: string, featuresName: string, fontFaceConfirmed: boolean }} c
  * @returns {Record<string, unknown>}
  */
 function engineVsReference(tools, p, c) {
@@ -1079,7 +1122,8 @@ function engineVsReference(tools, p, c) {
   }
   const mism = diffDumps(tools.differ, join(c.dir, `${c.refName}.json`), actual);
   writeJson(join(c.dir, `engine.${c.refName}.diff.json`), mism);
-  return classifyDiff(mism, readJson(join(c.dir, `${c.featuresName}.json`)), readJson(join(c.dir, `${c.refName}.json`)).root);
+  return classifyBaselineDiff(c, mism,
+    readJson(join(c.dir, `${c.featuresName}.json`)), readJson(join(c.dir, `${c.refName}.json`)).root);
 }
 
 /** @param {string[]} argv @returns {void} */
@@ -1146,6 +1190,7 @@ function baseline(argv) {
           info.diagFile && (info.diagReferenceProblems ?? []).length === 0
             ? engineVsReference(tools, p, {
                 caseId: info.caseId,
+                version: info.version,
                 input: info.diagFile,
                 dir,
                 refName: 'diag',
@@ -1155,6 +1200,7 @@ function baseline(argv) {
             : undefined;
         res.strict = engineVsReference(tools, p, {
           caseId: info.caseId,
+          version: info.version,
           input: info.pageFile,
           dir,
           refName: 'frozen',
@@ -1192,11 +1238,21 @@ function classify(argv) {
         const bp = join(dir, 'baseline.json');
         if (!existsSync(bp)) continue;
         const res = readJson(bp);
-        if (res.version !== readJson(join(dir, 'render.json')).version) continue;
+        const info = readJson(join(dir, 'render.json'));
+        if (!info.version || res.version !== info.version || res.skipped) continue;
+        const caseId = `${b.id}/${chapterDir(c.index)}/${pid}`;
+        if (res.caseId !== caseId || info.caseId !== caseId) throw new Error('用例归属不符，请重新执行 render 和 baseline');
         for (const [key, ref, feat] of [['strict', 'frozen', 'features'], ['diag', 'diag', 'diag.features']]) {
           const df = join(dir, `engine.${ref}.diff.json`);
-          if (!res[key] || isEngineError(res[key]) || !existsSync(df)) continue;
-          res[key] = classifyDiff(readJson(df), readJson(join(dir, `${feat}.json`)), readJson(join(dir, `${ref}.json`)).root);
+          if (!res[key] || isEngineError(res[key])) continue;
+          let mism;
+          try {
+            mism = readJson(df);
+          } catch {
+            throw new Error('无法读取差异，请重新执行 baseline');
+          }
+          res[key] = classifyBaselineDiff({ caseId, version: info.version, refName: ref }, mism,
+            readJson(join(dir, `${feat}.json`)), readJson(join(dir, `${ref}.json`)).root, res[key]);
         }
         writeJson(bp, res);
         n++;

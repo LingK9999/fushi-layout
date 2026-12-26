@@ -12,10 +12,12 @@ import {
   bucket,
   buildDiag,
   buildSummary,
+  classifyBaselineDiff,
   classifyDiff,
   classifyEngineError,
   errorKind,
   isEngineError,
+  parseDiffResult,
   primaryOf,
   redact,
   referenceProblems,
@@ -50,6 +52,50 @@ test('classifyDiff：结构差异归 dom-structure；没有差异即通过', () 
   const ok = classifyDiff([], {}, REF);
   assert.equal(ok.pass, true);
   assert.equal(ok.primary, null);
+});
+
+test('默认 diff 以容差过滤后的数组判定通过，工具错误和矛盾输出不能计入对照', () => {
+  const parse = (status, stdout) => parseDiffResult({ status, stdout, stderr: '' });
+  const diff = [{ kind: 'box_rect', path: '1' }];
+  assert.deepEqual(parse(0, ' [] '), []);
+  assert.deepEqual(parse(1, JSON.stringify(diff)), diff);
+  assert.throws(() => parse(1, '[]'), /退出码与差异数组不符/);
+  assert.throws(() => parse(0, JSON.stringify(diff)), /退出码与差异数组不符/);
+  assert.throws(() => parse(0, 'null'), /差异数组/);
+  assert.throws(() => parse(0, 'invalid'), /有效 JSON/);
+  assert.throws(() => parse(2, '[]'), /异常退出 2/);
+  assert.throws(() => parse(null, '[]'), /异常退出/);
+});
+
+test('重新归类可以改变机制，不能用同名旧差异改变比对事实', () => {
+  const source = { caseId: 'b01/ch0000/desktop-horizontal', version: 'v1', refName: 'frozen' };
+  const mism = [{ kind: 'box_rect', path: '1', actual: { height: 32 } }];
+  const first = classifyBaselineDiff(source, mism, {}, REF);
+  assert.equal(first.primary, 'block');
+  const updated = classifyBaselineDiff(source, mism, { 1: ['ruby'] }, REF, first);
+  assert.equal(updated.primary, 'ruby');
+  assert.equal(updated.pass, false);
+  assert.equal(updated.diffHash, first.diffHash);
+  for (const stale of [[], [{ ...mism[0], actual: { height: 48 } }], [{ ...mism[0], path: '0' }]]) {
+    assert.throws(() => classifyBaselineDiff(source, stale, {}, REF, updated), /baseline/);
+  }
+  for (const change of [{ version: 'v2' }, { caseId: 'other' }, { refName: 'diag' }]) {
+    assert.throws(() => classifyBaselineDiff({ ...source, ...change }, mism, {}, REF, updated), /baseline/);
+  }
+  for (const change of [{ pass: true }, { mismatches: 0 }, { kinds: {} }]) {
+    assert.throws(() => classifyBaselineDiff(source, mism, {}, REF, { ...updated, ...change }), /baseline/);
+  }
+});
+
+test('无摘要的旧记录只有完整零差异才可安全重算', () => {
+  const source = { caseId: 'sample', version: 'v1', refName: 'diag' };
+  const empty = classifyDiff([], {}, REF);
+  assert.equal(classifyBaselineDiff(source, [], {}, REF, empty).pass, true);
+  const mism = [{ kind: 'box_rect', path: '1' }];
+  const old = classifyDiff(mism, {}, REF);
+  assert.throws(() => classifyBaselineDiff(source, [], {}, REF, old), /baseline/);
+  assert.throws(() => classifyBaselineDiff(source, mism, {}, REF, old), /baseline/);
+  assert.throws(() => classifyBaselineDiff(source, [], {}, REF, { ...empty, diffHash: '' }), /baseline/);
 });
 
 test('primaryOf：按优先级取；竖排细分为 vertical/<次级机制>', () => {
