@@ -23,7 +23,7 @@
 // 确定性转储（crates/fl_engine/scripts/determinism_dump.mjs）：auto 模式下只在相对 --base（默认 origin/main）
 // 的改动触及 crates/、third_party/、Cargo.*、conformance/{corpus,fonts,matrix.toml} 时运行。转储后与 main 最新一次
 // CI 上传的同平台摘要（artifact determinism-hash-<平台>，经 gh 下载）比较：差异只是提示「本改动改变了哪些输出」，
-// 加 --strict-baseline 才判红；与 WSL 的跨平台比对始终判红。
+// 加 --strict-baseline 才将差异判红。摘要比对工具出错或与 WSL 的跨平台比对不一致时始终判红。
 //
 // 外部命令一律经 conformance/reference/proc.mjs 的 resolveExecutable 解析成绝对路径再启动，不交给 spawn 按 PATH 查找。
 //
@@ -33,6 +33,7 @@ import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rm
 import { availableParallelism } from 'node:os';
 import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { baselineResult } from './preverify_baseline.mjs';
 import { resolveExecutable } from '../conformance/reference/proc.mjs';
 
 const isWin = process.platform === 'win32';
@@ -407,11 +408,7 @@ async function compareWithBaseline(opt, platform, { run, log }) {
     { env: { ...cleanEnv(), FL_DIFFERING: differing } });
   const drift = mergeBase && mergeBase !== base.sha ? `（你的分叉点是 ${mergeBase.slice(0, 8)}，差异可能来自 main 的后续提交）` : '';
   const where = `${base.repo}@${base.sha.slice(0, 8)}${drift}`;
-  if (code === 0) return { code: 0, note: `与 ${where} 逐文件一致` };
-  const msg = `与 ${where} 有输出不同（清单 ${differing}）`;
-  if (opt.strictBaseline) return { code: 1, note: msg };
-  notes.push(`确定性：本改动改变了引擎输出——${msg}。若是有意为之可以忽略；--strict-baseline 会把它判红。`);
-  return { code: 0, note: '有差异（提示，见汇总）' };
+  return baselineResult(code, opt.strictBaseline, where, differing, notes);
 }
 
 /**
