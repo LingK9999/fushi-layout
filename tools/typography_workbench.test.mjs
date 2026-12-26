@@ -380,3 +380,59 @@ test('parseCliArgs 与离线 runCli 端到端生成报告并在结束时清理�
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('两轴前进量共存时停用整页横排指标，保留页面和另一侧可用的网格', () => {
+  const dump = createPublicationDump();
+  const frame = createPublicationFrame();
+  // 纵中横与横竖混排都可能产生这组前进量，不能宣称已经识别具体的 CSS 模式。
+  frame.commands.push({ op: 'glyph_run', glyphs: [{ x: 100, y: 10, x_advance: 0, y_advance: -16 }] });
+  const analysis = analyzeLayoutDump(dump, frame);
+  assert.equal(analysis.flowEvidence, 'mixed-advances');
+  assert.equal(analysis.metrics, null);
+  assert.equal(analysis.lineStepStdDev, null);
+  assert.ok(analysis.blockRects.length);
+  for (const key of ['lines', 'spacingGaps', 'overhangSpans', 'rubyBoxes', 'hangingBoxes']) {
+    assert.deepEqual(analysis[key], []);
+  }
+  const html = renderWorkbenchHtml({ cases: [{
+    baseline: { dump, frame: createPublicationFrame() }, publication: { analysis, pngPath: 'mixed.png' },
+  }] });
+  assert.ok(html.includes('横纵两轴的字形前进量'));
+  assert.ok(html.includes('src="mixed.png"'));
+  assert.equal(html.match(/class="grid-baseline"/g)?.length, 4);
+  assert.doesNotMatch(html, /<table|优于基线|持平|需关注/);
+});
+
+test('文字变换只在所在分组生效，旋转水平字形不能当作竖排前进量', () => {
+  const dump = createPublicationDump();
+  const run = createPublicationFrame().commands[0];
+  const rotate = { op: 'push_transform', matrix: [0, -1, 100, 1, 0, 0, 0, 0, 1] };
+  const pop = { op: 'pop' };
+  const analyze = (...commands) => analyzeLayoutDump(dump, { schema: 'fl-display/2', commands });
+  const rotated = analyze(rotate, { op: 'push' }, { op: 'push_effect' }, pop, run, pop, pop);
+  assert.equal(rotated.flowEvidence, 'transformed');
+  assert.equal(rotated.metrics, null);
+  assert.equal(analyze({ ...run, linear: [0, 1, -1, 0] }).flowEvidence, 'transformed');
+  const plain = analyze(rotate, { op: 'box' }, pop, { ...run, linear: [1, 0, -0.25, 1] });
+  assert.equal(plain.flowEvidence, 'horizontal-advances');
+  assert.equal(plain.metrics.lineCount, 4);
+  const page = { analysis: plain };
+  const html = renderWorkbenchHtml({ cases: [{ baseline: page, publication: page }] });
+  assert.ok(html.includes('持平'));
+  assert.equal(analyze({ ...run, linear: undefined }).flowEvidence, 'unverified');
+});
+
+test('不从矩阵标签及零前进量猜测方向，旧列表的纵向前进量仍能阻止误判', () => {
+  const dump = createPublicationDump();
+  dump.meta.variant = 'w320-h240-dpr2-f20-lh1.8-vrl-light-s1';
+  const item = { op: 'glyph_run', baseline_y: 26, glyphs: [{ x_advance: 0, y_advance: 0 }] };
+  assert.equal(analyzeLayoutDump(dump).flowEvidence, 'unverified');
+  assert.equal(analyzeLayoutDump(dump, { items: [item] }).flowEvidence, 'unverified');
+  const html = renderWorkbenchHtml({ cases: [{ baseline: { dump }, publication: { dump } }] });
+  assert.ok(html.includes('方向未核实'));
+  assert.doesNotMatch(html, /优于基线|持平|需关注/);
+  item.glyphs.push({ x_advance: 0, y_advance: -16 });
+  const vertical = analyzeLayoutDump(dump, { items: [item] });
+  assert.equal(vertical.flowEvidence, 'vertical-advances');
+  assert.equal(vertical.metrics, null);
+});

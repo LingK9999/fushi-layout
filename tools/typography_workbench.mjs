@@ -77,6 +77,59 @@ function dedupSorted(values, tol = 1e-3) {
   return out;
 }
 
+/**
+ * 帧里没有字形到 DOM 块的归属。纵中横也会产生两轴前进量，因此只报告绘制证据，
+ * 不从字形、矩形长宽或矩阵 variant 推断某个块的 CSS writing-mode。
+ * @param {object|null} frame
+ * @returns {'unverified'|'horizontal-advances'|'vertical-advances'|'mixed-advances'|'transformed'}
+ */
+function inspectFlow(frame) {
+  const legacy = Array.isArray(frame?.items);
+  const commands = legacy ? frame.items : frame?.commands;
+  if (!Array.isArray(commands)) return 'unverified';
+  const stack = [];
+  let horizontal = false;
+  let vertical = false;
+  // 旧版列表没有字形旋转矩阵，仅有水平前进量时无法排除竖排侧转。
+  let incomplete = legacy;
+  for (const item of commands) {
+    const op = item?.op;
+    // push_transform 和其他图层共用 pop，只有分组内的文字受变换影响。
+    if (op === 'push' || (typeof op === 'string' && op.startsWith('push_'))) {
+      const m = item.matrix;
+      const changed = op === 'push_transform' && (!Array.isArray(m) || m.length !== 9 ||
+        m[1] !== 0 || m[3] !== 0 || m[6] !== 0 || m[7] !== 0 ||
+        !(m[0] > 0 && m[4] > 0 && m[8] > 0));
+      stack.push(changed || Boolean(stack.at(-1)));
+      continue;
+    }
+    if (op === 'pop') {
+      if (!stack.length) incomplete = true;
+      stack.pop();
+      continue;
+    }
+    if (op !== 'glyph_run' && op !== 'glyph_stroke') continue;
+    if (!Array.isArray(item.glyphs) || !item.glyphs.length) continue;
+    // 字形斜体的横向剪切 c 不改变行进轴，侧转字形的 b 则非零。
+    const linear = item.linear;
+    if (stack.at(-1)) return 'transformed';
+    if (!Array.isArray(linear) || linear.length !== 4 || !linear.every(Number.isFinite)) {
+      incomplete = true;
+    } else if (linear[1] !== 0 || linear[0] <= 0 || linear[3] <= 0) {
+      return 'transformed';
+    }
+    for (const glyph of item.glyphs) {
+      const x = glyph?.x_advance;
+      const y = glyph?.y_advance;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) incomplete = true;
+      if (Number.isFinite(x) && x !== 0) horizontal = true;
+      if (Number.isFinite(y) && y !== 0) vertical = true;
+    }
+  }
+  if (vertical) return horizontal ? 'mixed-advances' : 'vertical-advances';
+  return horizontal && !incomplete && !stack.length ? 'horizontal-advances' : 'unverified';
+}
+
 /** 从可选的旧版 `DisplayList` 或 `fl-display/2` `Frame` JSON 中提取字形基线列表。 */
 function extractGlyphBaselines(displayListOrFrame) {
   if (!displayListOrFrame || typeof displayListOrFrame !== 'object') {
@@ -130,7 +183,8 @@ function classifyStretchLevel(kind, gapPx, emSize, nominalSpace) {
 
 /**
  * 解析 `fl-tree/2` 布局转储 JSON（及可选 `DisplayList` / `fl-display/2` 帧 JSON），
- * 返回结构化的排版美学诊断数据。
+ * flowEvidence 只说明字形前进量和变换。横排假设与绘制证据冲突时，
+ * metrics 及行距统计为 null，保留物理块框。方向未核实时保留横排估算。
  */
 export function analyzeLayoutDump(dump, displayListOrFrame = null) {
   if (!dump || typeof dump !== 'object' || !dump.root || typeof dump.root !== 'object') {
@@ -154,7 +208,8 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
     viewport,
   };
 
-  const glyphRuns = extractGlyphBaselines(displayListOrFrame);
+  const flowEvidence = inspectFlow(displayListOrFrame);
+  const unsupported = flowEvidence !== 'horizontal-advances' && flowEvidence !== 'unverified';
 
   /** 按块容器路径归集正文可见字素簇。 */
   const containerBuckets = new Map();
@@ -251,14 +306,14 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
     }
 
     let nextRuby = activeRuby;
-    if (tag === 'ruby' && !inAnnotation) {
+    if (!unsupported && tag === 'ruby' && !inAnnotation) {
       collectRubyDetails(node);
       if (isFiniteRect(node.rect)) {
         nextRuby = { path, rect: node.rect };
       }
     }
 
-    if (!nextInAnnotation && Array.isArray(node.texts) && node.texts.length > 0 && activeRect) {
+    if (!unsupported && !nextInAnnotation && Array.isArray(node.texts) && node.texts.length > 0 && activeRect) {
       const bucket = ensureBucket(activePath, activeRect);
       for (const run of node.texts) {
         for (const cluster of run?.clusters ?? []) {
@@ -280,6 +335,15 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
 
   walk(dump.root, 'root', rootRect, false, null);
 
+  if (unsupported) {
+    return {
+      meta, flowEvidence, blockRects, metrics: null,
+      lines: [], baselineYs: [], topYs: [], lineSteps: [], lineStepVariance: null, lineStepStdDev: null,
+      spacingGaps: [], rubyBoxes: [], overhangSpans: [], hangingBoxes: [],
+    };
+  }
+
+  const glyphRuns = extractGlyphBaselines(displayListOrFrame);
   const lines = [];
   const spacingGaps = [];
   const rhythmSteps = [];
@@ -490,6 +554,7 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
 
   return {
     meta,
+    flowEvidence,
     blockRects,
     lines,
     baselineYs,
@@ -659,6 +724,17 @@ function renderPanel(side, analysis, defaultLabel) {
   </div>`;
 }
 
+/** @param {string|undefined} evidence @returns {string} */
+function flowNote(evidence) {
+  switch (evidence) {
+    case 'mixed-advances': return '发现横纵两轴的字形前进量，无法区分横竖混排与纵中横。';
+    case 'vertical-advances': return '发现纵向字形前进量，无法按横排分析。';
+    case 'transformed': return '文字绘制轴发生变换，无法按横排分析。';
+    case 'horizontal-advances': return '';
+    default: return '方向未核实，仅按横排估算。';
+  }
+}
+
 /**
  * 将多组「归档基线 vs `fushi-layout` 出版级模式」对比用例渲染为单文件自包含交互式 HTML 报告。
  */
@@ -678,12 +754,14 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
     const bm = baseAnalysis.metrics;
     const pm = pubAnalysis.metrics;
 
-    return `<section class="case-card" data-case-index="${idx}">
-      <header class="case-header">
-        <h2>${caseName}</h2>
-        ${description}
-      </header>
-      <table class="metrics-table" aria-label="V2 排版量化指标对比表">
+    const notes = [
+      ['归档基线', flowNote(baseAnalysis.flowEvidence)],
+      ['出版级', flowNote(pubAnalysis.flowEvidence)],
+    ].filter(([, note]) => note).map(([label, note]) => `<p class="case-desc">${label}：${note}</p>`);
+    const judge = notes.length ? () => '未判定' : deltaBadge;
+    const table = !bm || !pm
+      ? '<p class="case-desc">暂停整页指标对比。请按正文方向拆分样本后分别核对。</p>'
+      : `<table class="metrics-table" aria-label="V2 排版量化指标对比表">
         <thead>
           <tr>
             <th>V2 量化指标</th>
@@ -697,19 +775,19 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
             <td>行距均匀度标准差（lineStepStdDev，越低越稳）</td>
             <td>${fmtNum(bm.lineStepStdDev, 3)} px</td>
             <td>${fmtNum(pm.lineStepStdDev, 3)} px</td>
-            <td>${deltaBadge(bm.lineStepStdDev, pm.lineStepStdDev, true)}</td>
+            <td>${judge(bm.lineStepStdDev, pm.lineStepStdDev, true)}</td>
           </tr>
           <tr>
             <td>非末行平均行填充率（avgFillRatio，越高越饱满）</td>
             <td>${fmtPct(bm.avgFillRatio)}</td>
             <td>${fmtPct(pm.avgFillRatio)}</td>
-            <td>${deltaBadge(bm.avgFillRatio * 100, pm.avgFillRatio * 100, false)}</td>
+            <td>${judge(bm.avgFillRatio * 100, pm.avgFillRatio * 100, false)}</td>
           </tr>
           <tr>
             <td>最大字距拉伸（maxStretchPx / 拉伸倍率）</td>
             <td>${fmtNum(bm.maxStretchPx, 2)} px (${fmtNum(bm.maxStretchRatio, 2)}x · 过松 ${bm.spacingCounts.overstretched} / 偏松 ${bm.spacingCounts.loose})</td>
             <td>${fmtNum(pm.maxStretchPx, 2)} px (${fmtNum(pm.maxStretchRatio, 2)}x · 过松 ${pm.spacingCounts.overstretched} / 偏松 ${pm.spacingCounts.loose})</td>
-            <td>${deltaBadge(bm.maxStretchPx, pm.maxStretchPx, true)}</td>
+            <td>${judge(bm.maxStretchPx, pm.maxStretchPx, true)}</td>
           </tr>
           <tr>
             <td>Ruby 探出区间 / 悬挂标点（overhang / hanging）</td>
@@ -718,7 +796,14 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
             <td><span class="badge neutral">行数 ${bm.lineCount} → ${pm.lineCount}</span></td>
           </tr>
         </tbody>
-      </table>
+      </table>`;
+    return `<section class="case-card" data-case-index="${idx}">
+      <header class="case-header">
+        <h2>${caseName}</h2>
+        ${description}
+        ${notes.join('')}
+      </header>
+      ${table}
       <div class="compare-grid">
         ${renderPanel(item.baseline, baseAnalysis, '归档 WebView / 贪心基线')}
         ${renderPanel(item.publication, pubAnalysis, 'fushi-layout 出版级模式')}
@@ -887,6 +972,7 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
 }
 
 const USAGE = String.raw`用法：
+  横排指标需要两侧绘制帧核对前进轴；发现纵向前进量或文字转向时，仅保留页面对照。
   模式 A（离线对比已导出的 fl-tree/2 JSON 与可选 PNG / Frame）：
     node tools/typography_workbench.mjs --baseline-json <a.json> --publication-json <b.json> \
       [--baseline-frame <a.frame.json>] [--publication-frame <b.frame.json>] \
