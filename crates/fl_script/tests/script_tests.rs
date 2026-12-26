@@ -1227,7 +1227,7 @@ fn p14_gc_timing_is_deterministic() {
               cleared(function (i) { return function () { return i; }; })].join(',')",
         )
         .unwrap();
-    assert_eq!(out, "2590,5311,10529,11252,22870");
+    assert_eq!(out, "2638,5375,10641,11362,23088");
     // FinalizationRegistry 的清理回调在同一时刻入队，随后的任务里执行。
     let out = sess
         .eval_script(
@@ -1238,7 +1238,7 @@ fn p14_gc_timing_is_deterministic() {
              keep2 = null; n + ':' + fired.length",
         )
         .unwrap();
-    assert_eq!(out, "69676:0");
+    assert_eq!(out, "70354:0");
     assert_eq!(sess.eval_script("fired.join(',')").unwrap(), "a");
 }
 
@@ -1275,12 +1275,12 @@ fn p14_memory_limit_trip_point_is_deterministic() {
     assert_eq!(
         got,
         [
-            "49916:null",
+            "49869:null",
             "92171:out of memory",
-            "8088:null",
-            "20768:null",
-            "49915:null",
-            "7911:out of memory"
+            "8081:null",
+            "20749:null",
+            "49868:null",
+            "7904:out of memory"
         ]
     );
 }

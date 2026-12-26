@@ -116,3 +116,117 @@ fn steps_refuse_malformed_or_missing_targets_and_report_errors() {
         assert!(s.run_steps(1).is_err(), "{block}");
     }
 }
+
+// 同一公开页面在 Chromium 中点击“補足”，再同步切换两次并操作 open 布尔属性。
+// 每次宿主点击结束时已经交付该轮异步通知，监听器可据此判断折叠方向。
+#[test]
+fn popup_summary_reports_toggle_state_once_per_task() {
+    let html = include_str!("../../../conformance/corpus/dict/yomitan/structured-content.html");
+    let mut s = ScriptSession::new(html, Default::default()).unwrap();
+    s.run_document_scripts().unwrap();
+    s.eval_script(
+        r#"var d=document.querySelector('details'), summary=d.querySelector('summary'), events=[];
+        d.ontoggle=e=>events.push([e.constructor.name,e.oldState,e.newState,e.target.open,
+            e.source===null,e.bubbles,e.cancelable]);"#,
+    )
+    .unwrap();
+    let mut observed = Vec::new();
+    for step in [
+        None,
+        None,
+        Some("summary.click();summary.click()"),
+        Some("d.removeAttribute('open')"),
+        Some("d.setAttribute('OPEN','literal');d.setAttribute('open','later')"),
+        Some("d.toggleAttribute('open')"),
+    ] {
+        if let Some(code) = step {
+            s.eval_script(code).unwrap();
+            s.settle_timers().unwrap();
+        } else {
+            assert!(s.click("details summary").unwrap());
+        }
+        observed.push(s.eval_script("JSON.stringify(events.splice(0))").unwrap());
+    }
+    let close = r#"[["ToggleEvent","open","closed",false,true,false,false]]"#;
+    let open = r#"[["ToggleEvent","closed","open",true,true,false,false]]"#;
+    let twice = r#"[["ToggleEvent","open","open",true,true,false,false]]"#;
+    assert_eq!(observed, [close, open, twice, close, open, close]);
+    assert!(s.take_host_actions().unwrap().is_empty());
+}
+
+// 按公开 Yomitan 的“補足”结构组合三个词条，按 Chromium 实测顺序核对每轮事件。
+// 每一步同时核对同步状态和任务末的通知，不能只核对最后的 open 属性。
+#[test]
+fn popup_named_details_follow_their_tree_and_coalesce_in_order() {
+    let html = include_str!("../../../conformance/corpus/dict/yomitan/structured-content.html");
+    let start = html.find("<details open>").unwrap();
+    let end = html[start..].find("</details>").unwrap() + start + "</details>".len();
+    let detail = &html[start..end];
+    let group: String = ["a", "b", "c"]
+        .map(|id| {
+            detail.replace(
+                "<details open>",
+                &format!("<details id='{id}' name='terms' open>"),
+            )
+        })
+        .concat();
+    let mut s = ScriptSession::new(&html.replace(detail, &group), Default::default()).unwrap();
+    s.run_document_scripts().unwrap();
+    s.eval_script(
+        r#"var [a,b,c] = ['a','b','c'].map(id=>document.getElementById(id));
+        var fragment = document.createDocumentFragment(), updates = [];
+        for (const el of [a,b,c]) el.addEventListener('toggle', e =>
+            updates.push(el.id + ':' + e.oldState + '>' + e.newState));"#,
+    )
+    .unwrap();
+    let mut observed = Vec::new();
+    for step in [
+        "",
+        "clickB",
+        "c.open=true; a.open=true; c.open=true",
+        "a.name='other'; a.open=true",
+        "a.name='terms'",
+        "c.name=''; b.open=true",
+        "c.name='TERMS'; c.open=true",
+        "c.setAttribute('name','terms')",
+        "fragment.appendChild(a); a.open=true",
+        "document.body.insertBefore(a,b.parentNode)",
+        "a.open=true; b.click()",
+        "fragment.appendChild(a); b.open=true; a.open=true",
+        "document.body.appendChild(fragment)",
+        "a.removeAttribute('name'); a.open=true",
+        "a.name='terms'",
+    ] {
+        if step == "clickB" {
+            assert!(s.click("#b summary").unwrap());
+        } else {
+            s.eval_script(step).unwrap();
+        }
+        let state = s
+            .eval_script("[a,b,c].map(d=>Number(d.open)).join('')")
+            .unwrap();
+        s.settle_timers().unwrap();
+        let events = s.eval_script("updates.splice(0).join(',')").unwrap();
+        observed.push(format!("{state} {events}"));
+    }
+    assert_eq!(
+        observed,
+        [
+            "100 ",
+            "010 b:closed>open,a:open>closed",
+            "001 b:open>closed,c:closed>open,a:closed>closed",
+            "101 a:closed>open",
+            "001 a:open>closed",
+            "011 b:closed>open",
+            "011 ",
+            "010 c:open>closed",
+            "110 a:closed>open",
+            "010 a:open>closed",
+            "100 a:closed>open,b:open>closed",
+            "110 b:closed>open",
+            "010 a:open>closed",
+            "110 a:closed>open",
+            "010 a:open>closed",
+        ]
+    );
+}

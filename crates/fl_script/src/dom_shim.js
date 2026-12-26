@@ -957,7 +957,10 @@ function installDom(global, native, options) {
     if (native.hasAttr(id, 'open') === flag) return;
     if (flag) native.setAttr(id, 'open', '');
     else native.removeAttr(id, 'open');
-    scheduleCallback(() => emit(wrapNode(id), 'toggle', false), 0, false, []);
+    // <details> 的切换由 web_shim.js 在 open 属性增删时统一排队，保留其他元素原有行为。
+    if (jsonParse(native.getNodeInfoJson(id)).tag !== 'details') {
+      scheduleCallback(() => emit(wrapNode(id), 'toggle', false), 0, false, []);
+    }
   }
 
   class HTMLElement extends Element {
@@ -3078,7 +3081,7 @@ function installDom(global, native, options) {
     pastNamesDetachingChildren,
     pastNamesRecheck,
     controlCollection,
-    radioGroupOf,
+    radioGroupOf, treeRoot, treeQuery,
   });
 
   // ---------- 调用栈不暴露垫片函数 ----------

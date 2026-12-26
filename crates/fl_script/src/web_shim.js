@@ -33,7 +33,7 @@ function installWebApis(api) {
     // form.elements / fieldset.elements 的活集合（dom_shim.js）。
     controlCollection,
     // 单选按钮组成员的节点 id（HTML §4.10.5.1.15，dom_shim.js）。
-    radioGroupOf,
+    radioGroupOf, treeRoot, treeQuery,
   } = api;
 
   // ---------- 捕获内建 ----------
@@ -439,14 +439,24 @@ function installWebApis(api) {
     if (registrationCount > 0 && anyInterest(id, 'attributes', name)) {
       made = queueRecord('attributes', id, name, before, null, null, null, null);
     }
+    let result;
     try {
-      return reflectApply(raw.setAttr, native, [id, name, value]);
+      result = reflectApply(raw.setAttr, native, [id, name, value]);
     } catch (err) {
       if (made !== null) retract(made);
       throw err;
     } finally {
       pastNamesRecheck();
     }
+    if (name.length === 4) {
+      const key = asciiLower(name);
+      if (before === null && key === 'open') queueDetailsToggle(id, true);
+      if (key === 'name' && before !== value && value && native.hasAttr(id, 'open') &&
+          jsonParse(native.getNodeInfoJson(id)).tag === 'details') {
+        reconcileDetails([id], false);
+      }
+    }
+    return result;
   };
 
   native.removeAttr = function removeAttr(id, name) {
@@ -456,7 +466,9 @@ function installWebApis(api) {
       queueRecord('attributes', id, name, old, null, null, null, null);
     }
     try {
-      return reflectApply(raw.removeAttr, native, [id, name]);
+      const result = reflectApply(raw.removeAttr, native, [id, name]);
+      if (old !== null && name.length === 4 && asciiLower(name) === 'open') queueDetailsToggle(id, false);
+      return result;
     } finally {
       pastNamesRecheck();
     }
@@ -472,7 +484,8 @@ function installWebApis(api) {
     if (registrationCount > 0 && anyInterest(target, 'childList')) {
       removed = wrapHandles(childHandles(target));
     }
-    const r = reflectApply(rawFn, native, [id, value]);
+    const r = reflectApply(rawFn, native, rawFn === raw.setInnerHtml
+      ? [id, value, insertedDetails] : [id, value]);
     if (removed !== null && !failed(r)) {
       const added = wrapHandles(childHandles(target));
       if (added.length > 0 || removed.length > 0) {
@@ -540,11 +553,11 @@ function installWebApis(api) {
   }
 
   native.appendChild = function appendChild(parentId, childId) {
-    return insertWith(raw.appendChild, [parentId, childId], parentId, childId);
+    return insertWith(raw.appendChild, [parentId, childId, insertedDetails], parentId, childId);
   };
 
   native.insertBefore = function insertBefore(parentId, childId, refId) {
-    return insertWith(raw.insertBefore, [parentId, childId, refId], parentId, childId);
+    return insertWith(raw.insertBefore, [parentId, childId, refId, insertedDetails], parentId, childId);
   };
 
   native.removeChild = function removeChild(parentId, childId) {
@@ -579,7 +592,7 @@ function installWebApis(api) {
         made = queueRecord('childList', parentId, null, null, prep.added, [wrapNode(oldId)], prev, next);
       }
     }
-    const r = reflectApply(raw.replaceChild, native, [parentId, newId, oldId]);
+    const r = reflectApply(raw.replaceChild, native, [parentId, newId, oldId, insertedDetails]);
     if (failed(r)) retract(concatMade(prep.removals, made));
     pastNamesRecheck();
     return r;
@@ -2646,6 +2659,81 @@ function installWebApis(api) {
       this.pseudoElement = o.pseudoElement === undefined ? '' : str(o.pseudoElement);
     }
   }
+  class ToggleEvent extends Event {
+    #oldState;
+    #newState;
+    #source;
+    constructor(type, init) {
+      if (!arguments.length) throw new NativeTypeError('ToggleEvent requires an event type');
+      super(type, init);
+      const { oldState = '', newState = '', source = null } = init ?? { __proto__: null };
+      if (source !== null && jsonParse(native.getNodeInfoJson(idOf(source, 'source'))).nodeType !== 1) {
+        throw new NativeTypeError('ToggleEvent source must be an Element');
+      }
+      this.#oldState = str(oldState);
+      this.#newState = str(newState);
+      this.#source = source;
+    }
+    get oldState() { return this.#oldState; }
+    get newState() { return this.#newState; }
+    get source() { return this.#source; }
+  }
+
+  // HTML「The details element」：同一元素尚未交付的切换任务要撤销重排，
+  // 保留首次改变前的状态。派发前移除记录，监听器内的新切换才会另起一轮。
+  const pendingToggles = new NativeMap();
+  function queueDetailsToggle(id, open) {
+    if (jsonParse(native.getNodeInfoJson(id)).tag !== 'details') return;
+    const target = wrapNode(id);
+    const pending = mapGet(pendingToggles, id);
+    if (pending) reflectApply(shimClearTimeout, global, [pending.timer]);
+    const oldState = pending ? pending.oldState : (open ? 'closed' : 'open');
+    const newState = open ? 'open' : 'closed';
+    const timer = scheduleCallback(() => {
+      mapDelete(pendingToggles, id);
+      const event = new ToggleEvent('toggle', { __proto__: null, oldState, newState });
+      reflectApply(originalDispatch, target, [event]);
+    }, 0, false, []);
+    mapSet(pendingToggles, id, { __proto__: null, oldState, timer });
+    // 主动展开先排自己的通知，随后关闭同树同组的旧项。组名按原字符串比较，不拼进选择器。
+    const name = open && native.getAttr(id, 'name');
+    if (!name) return;
+    const group = treeQuery(treeRoot(id), 'details[name][open]');
+    for (let i = 0; i < group.length; i++) {
+      const peer = group[i];
+      if (peer !== id && native.getAttr(peer, 'name') === name) native.removeAttr(peer, 'open');
+    }
+  }
+
+  // 新插入或改名加入组时方向相反：保留组内已展开的项，即使插入位置在它之前。
+  // 一批中首次出现的组按插入树序保留第一项，跨文档片段移动时只查询目标树。
+  function reconcileDetails(added, initial) {
+    if (!added.length) return;
+    const names = new NativeMap();
+    if (!initial) {
+      const incoming = new NativeMap();
+      for (let i = 0; i < added.length; i++) mapSet(incoming, added[i], true);
+      const peers = treeQuery(treeRoot(added[0]), 'details[name][open]');
+      for (let i = 0; i < peers.length; i++) {
+        if (!mapHas(incoming, peers[i])) mapSet(names, native.getAttr(peers[i], 'name'), true);
+      }
+    }
+    for (let i = 0; i < added.length; i++) {
+      const id = added[i], name = native.getAttr(id, 'name');
+      if (!name || !native.hasAttr(id, 'open')) continue;
+      if (!mapHas(names, name)) mapSet(names, name, true);
+      else if (initial) reflectApply(raw.removeAttr, native, [id, 'open']);
+      else native.removeAttr(id, 'open');
+    }
+  }
+
+  function insertedDetails(ids) {
+    reconcileDetails(jsonParse(ids), false);
+  }
+
+  // 初始 DOM 已经完成解析，页面脚本读取前归一化，避免合成额外的运行时点击。
+  reconcileDetails(jsonParse(native.getByTagJson(thisId(documentNode), 'details')), true);
+
   class StorageEvent extends Event {
     constructor(type, init) {
       super(type, init);
@@ -4418,7 +4506,7 @@ function installWebApis(api) {
     ['WheelEvent', WheelEvent], ['KeyboardEvent', KeyboardEvent], ['FocusEvent', FocusEvent],
     ['InputEvent', InputEvent], ['CompositionEvent', CompositionEvent],
     ['AnimationEvent', AnimationEvent], ['TransitionEvent', TransitionEvent],
-    ['StorageEvent', StorageEvent],
+    ['StorageEvent', StorageEvent], ['ToggleEvent', ToggleEvent],
     ['AbortController', AbortController], ['AbortSignal', AbortSignal], ['Storage', Storage],
     ['DOMParser', DOMParser], ['XMLSerializer', XMLSerializer], ['TextEncoder', TextEncoder],
     ['TextDecoder', TextDecoder], ['HTMLDocument', Document], ['CharacterData', Text],

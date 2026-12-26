@@ -926,3 +926,75 @@ fn device_pixel_ratio_comes_from_the_host() {
         assert_eq!(read(bad), "1,number");
     }
 }
+
+#[test]
+fn details_coalesce_per_element_and_restart_after_delivery() {
+    let mut s = session("<details id=a></details><details id=b></details><div id=c></div>");
+    let initial = eval(
+        &mut s,
+        r#"
+        var a = document.querySelector('#a'), b = document.querySelector('#b'), log = [];
+        document.addEventListener('toggle', e => {
+            log.push([e.target.id, e.oldState, e.newState].join('/'));
+            if (e.target === b && b.open) b.open = false;
+        }, true);
+        a.open = true;
+        b.open = true;
+        a.removeAttribute('open');
+        a.removeAttribute('open');
+        document.querySelector('#c').setAttribute('open', '');
+        log.length
+        "#,
+    );
+    assert_eq!(initial, "0");
+    s.settle_timers().unwrap();
+    assert_eq!(
+        eval(&mut s, "log.join(',')"),
+        "b/closed/open,a/closed/closed,b/open/closed"
+    );
+}
+
+#[test]
+fn toggle_event_exposes_read_only_state_and_an_optional_element_source() {
+    let mut s = session("<details><summary>more</summary></details>");
+    let state = eval(
+        &mut s,
+        r#"
+        var summary = document.querySelector('summary');
+        var t = new ToggleEvent('toggle', {oldState:'closed',newState:'open',source:summary});
+        var blank = new ToggleEvent('toggle');
+        var err = '';
+        try { new ToggleEvent('toggle', {source:document}); } catch (e) { err = e.name; }
+        [t instanceof Event,t.source===summary,Reflect.set(t,'newState','bad'),t.newState,
+         blank.oldState,blank.newState,blank.source===null,err].join()
+        "#,
+    );
+    assert_eq!(state, "true,true,false,open,,,true,TypeError");
+}
+
+#[test]
+fn details_groups_resolve_before_inserted_scripts_and_observers() {
+    let mut s = session("<details id=first name=g open></details><div id=box></div>");
+    let state = eval(
+        &mut s,
+        r#"
+        var box = document.getElementById('box');
+        var first = document.getElementById('first');
+        var records = [];
+        new MutationObserver(rs => records.push(...rs.map(r => r.target.id)))
+          .observe(box, {attributes:true, subtree:true, attributeFilter:['open']});
+        box.innerHTML = '<details id=b name=g open></details><details name=q id=c open></details>' +
+                        '<details id=d name=q open></details><details open name=""></details>';
+        var flags = () => [...box.querySelectorAll('details')].map(el=>Number(el.open)).join('');
+        var before = flags(), other = document.createElement('section');
+        other.innerHTML = '<details name=g id=x open></details>';
+        var probe = document.createElement('script');
+        probe.textContent = 'window.insertedOpen = document.getElementById("x").open';
+        other.appendChild(probe);
+        box.replaceChild(other, document.getElementById('b'));
+        [before, flags(), first.open, window.insertedOpen].join('/')
+        "#,
+    );
+    assert_eq!(state, "0101/0101/true/false");
+    assert_eq!(eval(&mut s, "records.join(',')"), "b,d,x");
+}

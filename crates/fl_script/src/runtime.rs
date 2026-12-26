@@ -3821,17 +3821,8 @@ fn native_set_inner_html<'js>(
 ) -> JsResult<Value<'js>> {
     let h = arg_node(ctx, args, 0)?;
     let html = arg_str(ctx, args, 1)?;
-    let r = with_node(ctx, sh, h, |inner, id| {
-        inner.dom.set_inner_html(id, &html).map(|inserted| {
-            // innerHTML 插入的脚本按规范永不执行（即使之后被移动）。
-            for root in inserted {
-                for s in inner.dom.script_elements_in(root) {
-                    inner.started_scripts.insert(s);
-                }
-            }
-        })
-    })?;
-    unit_or_dom_error(ctx, r)
+    let result = with_node(ctx, sh, h, |inner, id| inner.dom.set_inner_html(id, &html))?;
+    finish_insertion(ctx, sh, args, result, true)
 }
 
 fn native_get_outer_html<'js>(
@@ -3896,29 +3887,50 @@ fn native_get_children_json<'js>(
 
 /// 插入类原生函数的公共尾部：变更成功后同步执行新连入文档的内联 `<script>`，
 /// 外链脚本排入异步队列。返回值交给垫片（`undefined` 或 `"Name:message"`）。
+/// 实际插入的是文档片段的子节点。成功后、动态脚本执行前让垫片处理同名折叠组，
+/// 由常规属性入口派发变更记录和 toggle。回调来自垫片私有参数，不在窗口上暴露。
 fn finish_insertion<'js>(
     ctx: &Ctx<'js>,
     sh: &Shared,
+    args: &[Value<'js>],
     result: Result<Vec<NodeId>, DomError>,
+    inner_html: bool,
 ) -> JsResult<Value<'js>> {
     let inserted = match result {
         Ok(v) => v,
         Err(e) => return dom_error_to_js(ctx, &e),
     };
-    let to_run = with_inner(ctx, sh, |inner| {
-        let mut out = Vec::new();
+    let (to_run, details) = with_inner(ctx, sh, |inner| {
+        let dom = &inner.dom;
+        let mut scripts = Vec::new();
+        let mut details = Vec::new();
         for root in inserted {
-            if !inner.dom.is_connected(root) {
-                continue;
-            }
-            for s in inner.dom.script_elements_in(root) {
-                if inner.started_scripts.insert(s) {
-                    out.push(s);
+            let connected = dom.is_connected(root);
+            dom.walk_descendant_elements(root, true, &mut |id| match dom.tag_name(id) {
+                // innerHTML 插入的脚本标记为已启动，移动到文档中也不执行。
+                Some("script") if inner_html || connected => {
+                    if inner.started_scripts.insert(id) && !inner_html {
+                        scripts.push(id);
+                    }
                 }
-            }
+                Some("details")
+                    if dom.has_attr(id, "open")
+                        && dom.attr(id, "name").is_some_and(|s| !s.is_empty()) =>
+                {
+                    details.push(dom.handle_of(id));
+                }
+                _ => {}
+            });
         }
-        out
+        (scripts, details)
     })?;
+    if !details.is_empty() {
+        let notify = args
+            .last()
+            .and_then(Value::as_function)
+            .ok_or_else(|| Exception::throw_type(ctx, "缺少折叠组插入回调"))?;
+        notify.call::<_, ()>((json_value(ctx, &details, "[]")?,))?;
+    }
     for script_id in to_run {
         let source = with_inner(ctx, sh, |inner| {
             // 前一个动态脚本可能已把它移出文档。
@@ -3970,7 +3982,7 @@ fn native_append_child<'js>(
     let result = with_nodes(ctx, sh, [parent, child], |inner, [p, c]| {
         inner.dom.append_child(p, c)
     })?;
-    finish_insertion(ctx, sh, result)
+    finish_insertion(ctx, sh, args, result, false)
 }
 
 fn native_insert_before<'js>(
@@ -3991,7 +4003,7 @@ fn native_insert_before<'js>(
             inner.dom.insert_before(p, c, Some(r))
         })?
     };
-    finish_insertion(ctx, sh, result)
+    finish_insertion(ctx, sh, args, result, false)
 }
 
 fn native_remove_child<'js>(
@@ -4018,7 +4030,7 @@ fn native_replace_child<'js>(
     let result = with_nodes(ctx, sh, [parent, new_c, old_c], |inner, [p, n, o]| {
         inner.dom.replace_child(p, n, o)
     })?;
-    finish_insertion(ctx, sh, result)
+    finish_insertion(ctx, sh, args, result, false)
 }
 
 fn native_clone_node<'js>(
