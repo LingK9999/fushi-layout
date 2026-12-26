@@ -72,7 +72,7 @@ export function lockedFontFaces(fontsDir, extractDir, fromDir) {
 }
 
 /**
- * 按逗号切分 font-family 列表（尊重引号）。
+ * 只在字符串、转义和注释之外按逗号切分 font-family 列表。
  * @param {string} list
  * @returns {string[]}
  */
@@ -82,13 +82,22 @@ function splitFamilies(list) {
   let cur = '';
   /** @type {string | null} */
   let quote = null;
-  for (const ch of list) {
-    if (quote) {
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
+    if (ch === '\\' && i + 1 < list.length) {
+      // 转义的引号不会结束字符串，转义的逗号也不是回退分隔符。
+      cur += ch + list[++i];
+    } else if (quote) {
       cur += ch;
       if (ch === quote) quote = null;
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       cur += ch;
+    } else if (list.startsWith('/*', i)) {
+      const end = list.indexOf('*/', i + 2);
+      if (end < 0) break;
+      cur += ' ';
+      i = end + 1;
     } else if (ch === ',') {
       out.push(cur.trim());
       cur = '';
@@ -103,10 +112,17 @@ function splitFamilies(list) {
 /** @param {string} f @returns {string} */
 function unquote(f) {
   const t = f.trim();
-  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
-    return t.slice(1, -1);
-  }
-  return t.replace(/\s+/g, ' ');
+  const quoted = (t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"));
+  // 只解码匹配键，输出仍沿用作者的转义写法。十六进制转义最多消费一个尾随空白。
+  const name = quoted ? t.slice(1, -1) : t;
+  return name.replace(/\\(?:([\da-f]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[\s\S]))|[ \t\r\n\f]+/giu, (part, hex, escaped) => {
+    if (hex) {
+      const cp = parseInt(hex, 16);
+      return cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? '\ufffd' : String.fromCodePoint(cp);
+    }
+    if (escaped) return /^[\r\n\f]/.test(escaped) ? '' : escaped;
+    return quoted ? part : ' ';
+  });
 }
 
 /**
@@ -122,7 +138,10 @@ export function embeddedFamilies(css) {
     const src = body.match(/src\s*:\s*([^;]+)/i);
     if (!fam || !src) continue;
     const urls = [...src[1].matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)].map((u) => u[2]);
-    if (urls.some((u) => !/^(https?:|\/\/)/i.test(u))) out.add(unquote(fam[1]).toLowerCase());
+    const names = splitFamilies(fam[1]);
+    if (names.length === 1 && urls.some((u) => !/^(https?:|\/\/)/i.test(u))) {
+      out.add(unquote(names[0]).toLowerCase());
+    }
   }
   return out;
 }

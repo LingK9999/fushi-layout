@@ -39,6 +39,39 @@ test('font-family：保留书自带字体，去掉平台字体与通用族，补
   assert.equal(out, 'p{font-family:"Book Mincho", "FL Noto Sans JP", "FL Noto Serif" !important;color:red}');
 });
 
+test('前置字体中的转义引号与注释不能吞掉后续书内字体，保留回退次序', () => {
+  const families = embeddedFamilies(
+    '@font-face{font-family:"Book, Wide";src:url(a.ttf)}' +
+    '@font-face{font-family:"Book Family";src:url(b.ttf)}',
+  );
+  for (const missing of [String.raw`"Unknown \"Face"`, String.raw`'Unknown \'Face'`, '"Missing, One"']) {
+    const input = `p{font-family:${missing}, /* 源, 字体 */ "Book, Wide", Platform, Book Family, serif !important}`;
+    assert.equal(lockCss(input, families, JA),
+      'p{font-family:"Book, Wide", Book Family, "FL Noto Sans JP", "FL Noto Serif" !important}');
+  }
+});
+
+test('书内字体按 CSS 转义后的名称匹配，输出保留作者写法与引号内的字面内容', () => {
+  const families = embeddedFamilies(String.raw`@font-face{font-family:"Book\2c  Wide";src:url(a.ttf)}
+    @font-face{font-family:/* 书内, 字体 */ Book Family;src:url(b.ttf)}
+    @font-face{font-family:'Ink "Mark, One';src:url(c.ttf)}
+    @font-face{font-family:'A/*,*/B';src:url(d.ttf)}`);
+  assert.deepEqual([...families], ['book, wide', 'book family', 'ink "mark, one', 'a/*,*/b']);
+  for (const family of [
+    '"Book, Wide"', String.raw`Book\, Wide`, String.raw`Book\20 Family`, 'Book   Family',
+    String.raw`"Ink \"Mark, One"`, String.raw`"Book\000020Family"`, '"A/*,*/B"',
+  ]) {
+    assert.equal(lockCss(`font-family:${family}, Platform`, families, JA),
+      `font-family:${family}, "FL Noto Sans JP", "FL Noto Serif"`);
+  }
+  const mixed = String.raw`font-family:Book\, Wide, "Absent", Book Family, serif`;
+  assert.equal(lockCss(mixed, families, JA),
+    String.raw`font-family:Book\, Wide, Book Family, "FL Noto Sans JP", "FL Noto Serif"`);
+  // 引号内的重复空格有意义，不应将不同的族名合并。
+  assert.equal(lockCss('font-family:"Book  Family", serif', families, JA),
+    'font-family:"FL Noto Sans JP", "FL Noto Serif"');
+});
+
 test('font 简写只改族名部分；@font-face 描述符不动；inherit 不动', () => {
   const css = '@font-face{font-family:"X";src:url(a.ttf)} h1{font: bold 1.2em/1.5 sans-serif} b{font-family: inherit}';
   const out = lockCss(css, new Set(['x']), JA);
