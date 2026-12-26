@@ -460,6 +460,7 @@ export async function navigateAndWaitLoad(cdp, sid, url) {
  *   dpr: number,
  *   hostRowGroups?: string,
  *   recordPointers?: (devices: string) => void,
+ *   inspectSnapshot?: (sid: string, contextId: number) => Promise<void>,
  * }} ExtractContext
  */
 
@@ -634,6 +635,7 @@ async function snapshot(cdp, sid, caseId, variant, ctx) {
   const dump = buildDump({ ...ctx, caseId, variant }, JSON.parse(tree));
   await repaintWholeView(cdp, sid, contextId);
   const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sid);
+  await ctx.inspectSnapshot?.(sid, contextId);
   return { dump, png: Buffer.from(shot.data, 'base64') };
 }
 

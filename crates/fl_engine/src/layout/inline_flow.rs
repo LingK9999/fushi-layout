@@ -256,6 +256,8 @@ impl<'a> LayoutContext<'a> {
             let cloned =
                 self.clone_line_edges(container_id, &items, line.range.clone(), merged.as_ref());
             let line_items = cloned.as_deref().unwrap_or(merged.as_ref());
+            #[cfg(test)]
+            popup_probe::line(container_id, line_idx, line_items);
             if line_items.is_empty() {
                 line_edges.push((origin_x, origin_x));
                 continue;

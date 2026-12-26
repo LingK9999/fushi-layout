@@ -1032,6 +1032,8 @@ fn layout_run(
 
     // 预切分文档中所有可见文本节点的原始字素簇（确保即使 display:none 或空白被折叠，
     // fl-tree/2 中的 clusters 文本与 UTF-16 offset 也与 Chromium 完全一致）。
+    #[cfg(test)]
+    popup_probe::begin(env, ctx.tracks.enabled);
     ctx.init_text_clusters(root_id, false);
 
     let (doc_width, doc_height) = if root_wm.is_vertical() {
@@ -1185,6 +1187,8 @@ mod inline_items;
 mod intrinsic;
 mod orthogonal_flow;
 mod paint;
+#[cfg(test)]
+pub(crate) mod popup_probe;
 mod ruby_line;
 mod shaping;
 mod vertical_flow;

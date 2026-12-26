@@ -101,6 +101,8 @@ fn build_box_node(tree: &mut FragmentTree<'_>, id: NodeId, path: String) -> BoxN
                 let Some(text) = tree.text_clusters.remove(&child) else {
                     continue;
                 };
+                #[cfg(test)]
+                crate::layout::popup_probe::node(child, &path, node_index);
                 debug_assert_eq!(text.slices.len(), text.rects.len());
                 let clusters = text
                     .slices

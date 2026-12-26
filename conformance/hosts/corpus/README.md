@@ -22,6 +22,19 @@ node conformance/hosts/corpus/report.mjs <manifest.local.json> <fl-conformance �
 
 `q0Text` 仅比较同构正文中有矩形的文本节点及其字素序列，不含实际绘制、脚本展开、运行时预算、可访问性或截图。无可见文本的参考页不可据此验收。Q0 运行时、Q3、交互与性能保持 null。该命令不作生产切换决定。
 
+## 公开弹窗断点诊断
+
+在已安装锁定字体、Node ≥ 22、Rust 离线依赖和 Chrome 的仓库中运行。命令仅采集仓库内静态的 `dict/mdx/grid-table-popup.html`、`dict/yomitan/structured-content.html`，固定为 360×640、DPR 2、其余默认矩阵轴，排版使用精确字形度量。
+
+```sh
+node --test conformance/hosts/corpus/popup_breaks.test.mjs
+node conformance/hosts/corpus/popup_breaks.mjs <Chrome 可执行文件>
+```
+
+工具以 `cargo test --locked --offline -j 2` 运行仅测试构建的探针，记录真实断行后的文本节点和字素下标，由转储器提供源节点位置。Chromium 侧在完成截图后用 `Selection.modify` 查找行首、行尾，从行首向前选择一个字素以核对 UTF-16 边界。两端各自核查所有可见源字素的覆盖和顺序。单栏按源 DOM 逻辑阅读顺序取首个可见字素。生成内容没有源文本锚点。此方法不适用于分页、多栏、竖排、双向重排和交互场景。
+
+每次写入新的 `target/popup-breaks-*/`。编号 0 为 MDX，1 为 Yomitan。参考树为 `<case_id 去掉 .html>/<variant>.json`，引擎树为 `<编号>.actual.json`，原始观测与限制见 `<编号>.diagnostic.json`。两端独立记录均完整时才写 `<编号>.breaks.json`。注音轨道单独保留，嵌套行归属有歧义时不出具断点文件。采集成功只表示诊断已结束。将同次采集的文件放进原有本地清单的授权根，保持原分组和最低样本数，交给 `report.mjs` 判断 Q1。没有断点文件的组合不得填入 `breaks`。
+
 ## 生成试验表
 
 将上面命令的标准输出保存到本机 JSON，先运行 `node tools/scoreboard.mjs --preview <报告.json> ...`。一类一份，所有要保留的类别必须在同一次调用提供。确认 README 的平台、版本和样本说明与本批对应后，用 `--write` 更新标记之间的表格，`--check` 验证结果。输出只含固定类别、数字和固定状态文案，其他字段不会进入表格。脚本只生成试验表，不自动变更切换进度。
