@@ -9,6 +9,7 @@ import {
   assertSafeOut,
   allPrimaryPassed,
   assertSameRender,
+  assertReaderVerdict,
   bucket,
   buildDiag,
   buildSummary,
@@ -206,6 +207,37 @@ test('toStandardsMode：去 XML 声明、原 doctype 统一换成 <!DOCTYPE html
     '<!DOCTYPE html>\n<html></html>',
   );
   assert.equal(htmlDocumentMode(toStandardsMode('<html></html>')), 'no-quirks');
+});
+
+test('渲染成功必须是布尔值，参考可判定不能同时列出字体或页面问题', () => {
+  const good = classifyDiff([], {}, REF);
+  const info = { ok: true, reference: 'ok', referenceProblems: [] };
+  const problems = referenceProblems({ unlocked: [], fontErrors: ['missing'], blocked: [] });
+  assert.doesNotThrow(() => assertReaderVerdict(info, good));
+  assert.doesNotThrow(() => assertReaderVerdict({ ok: false }, undefined));
+  assert.doesNotThrow(() => assertReaderVerdict(
+    { ok: true, reference: 'undetermined', referenceProblems: problems }, undefined));
+  for (const invalid of [
+    { ...info, ok: 'false' }, { ...info, ok: 1 }, { ...info, referenceProblems: problems },
+    { ...info, referenceProblems: ['page-error'] }, { ...info, referenceProblems: '' },
+  ]) {
+    assert.throws(() => assertReaderVerdict(invalid, good), /参考渲染判定无效/);
+  }
+});
+
+test('落盘的严格结果只接受布尔判定，成功必须有零差异证据', () => {
+  const info = { ok: true, reference: 'ok' };
+  const good = classifyDiff([], {}, REF);
+  assert.doesNotThrow(() => assertReaderVerdict(info, good));
+  assert.doesNotThrow(() => assertReaderVerdict(info, classifyDiff([{ kind: 'meta' }], {}, REF)));
+  assert.doesNotThrow(() => assertReaderVerdict(info, { pass: false, primary: 'engine-error:panic' }));
+  for (const invalid of [
+    { ...good, pass: 'false' }, { ...good, pass: 1 }, { ...good, pass: null },
+    { ...good, mismatches: 1 }, { ...good, mismatches: '0' }, { pass: true },
+    { ...good, primary: 'engine-error:panic' },
+  ]) {
+    assert.throws(() => assertReaderVerdict(info, invalid), /严格比对判定无效/);
+  }
 });
 
 test('errorKind：只给错误类别，不带路径或文件名', () => {

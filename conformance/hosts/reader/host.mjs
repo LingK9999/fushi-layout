@@ -1228,6 +1228,25 @@ function effectiveOf(r) {
 }
 
 /**
+ * 在汇总分桶前核对落盘的成功判定与证据。渲染失败或参考不可判定时不要求有严格结果。
+ * @param {{ok?: unknown, reference?: unknown, referenceProblems?: unknown}} info
+ * @param {{pass?: unknown, mismatches?: unknown, primary?: string} | undefined} strict
+ * @returns {void}
+ */
+export function assertReaderVerdict(info, strict) {
+  const problems = info.referenceProblems;
+  if (typeof info.ok !== 'boolean' || (info.ok && info.reference === 'ok' &&
+      problems !== undefined && (!Array.isArray(problems) || problems.length !== 0))) {
+    throw new Error('参考渲染判定无效，请重新执行 render 和 baseline');
+  }
+  // classifyDiff 只在差异数为 0 时判通过。引擎报错时只有失败判定，没有差异数。
+  if (strict !== undefined && (typeof strict?.pass !== 'boolean' ||
+      (strict.pass && (strict.mismatches !== 0 || isEngineError(strict))))) {
+    throw new Error('严格比对判定无效，请重新执行 baseline');
+  }
+}
+
+/**
  * 由本地 manifest 与各用例的 render.json / baseline.json 生成脱敏汇总（纯函数，便于测试）。
  * 书与章节用本次运行内的匿名编号（bNN / cN，cN 是抽样顺序而不是章节下标）；计数分桶；
  * 错误信息去掉路径与 URL；嵌入字体只给数量级。
@@ -1402,6 +1421,7 @@ function summary(argv, check) {
     const dir = caseDir(join(out, manifest.run), book, chapter, profile);
     const info = readJson(join(dir, 'render.json'));
     const base = existsSync(join(dir, 'baseline.json')) ? readJson(join(dir, 'baseline.json')) : {};
+    assertReaderVerdict(info, base.strict);
     assertSameRender(info, base);
     return { info, base };
   });
