@@ -98,6 +98,38 @@ fn steps_are_validated_and_replayed_without_user_activation() {
 }
 
 #[test]
+fn individual_steps_keep_the_loaded_plan_but_find_targets_in_the_live_dom() {
+    let html = r##"<div id="start"></div><div id="later"></div>
+    <script id="plan" type="application/fl-steps">[{"click":"#start"},{"click":"#next"}]</script>
+    <script>
+    window.hits = 0;
+    document.getElementById('start').addEventListener('click', () => {
+        document.getElementById('plan').textContent = '[]';
+        document.getElementById('later').id = 'next';
+    });
+    document.getElementById('later').addEventListener('click', () => window.hits++);
+    </script>"##;
+    let cfg = ScriptConfig {
+        host_driven: true,
+        ..Default::default()
+    };
+    let mut s = ScriptSession::new(html, cfg).unwrap();
+    assert!(s.run_document_scripts().unwrap().errors.is_empty());
+    s.fire_load().unwrap();
+    assert_eq!(s.step_count().unwrap(), 2);
+    s.run_step(0).unwrap().unwrap();
+    assert_eq!(
+        s.eval_script("document.getElementById('plan').textContent")
+            .unwrap(),
+        "[]"
+    );
+    s.run_step(1).unwrap().unwrap();
+    assert_eq!(s.eval_script("window.hits").unwrap(), "1");
+    assert_eq!(s.step_count().unwrap(), 2);
+    assert!(s.run_step(2).unwrap().is_err());
+}
+
+#[test]
 fn steps_refuse_malformed_or_missing_targets_and_report_errors() {
     for block in [
         r#"[{"click":"a","extra":0}]"#,

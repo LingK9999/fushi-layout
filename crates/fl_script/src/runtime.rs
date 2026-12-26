@@ -959,6 +959,7 @@ impl ScriptSession {
     }
 
     /// 执行第 `index` 步（从 0 起）声明的交互，不结算（[`ScriptConfig::host_driven`]）。
+    /// 首次逐步回放时固定声明序列，后续每步仍在当时的 DOM 上查找目标。
     /// 选择器未命中、元素类型不符等步骤错误以内层 `Err` 返回。
     pub fn run_step(&mut self, index: usize) -> Result<Result<(), String>, String> {
         match self.call(Request::Step(index))? {
@@ -1697,6 +1698,7 @@ mod dom_gaps;
 
 struct Worker {
     gaps: BTreeMap<&'static str, usize>,
+    replay_steps: Option<Rc<[Step]>>,
     entry: HostEntry,
     context: Context,
     runtime: Runtime,
@@ -2199,6 +2201,7 @@ impl Worker {
         }
         Ok(Self {
             gaps: BTreeMap::new(),
+            replay_steps: None,
             entry,
             context,
             runtime,
@@ -2306,7 +2309,7 @@ impl Worker {
                 Ok(Reply::Count(0))
             }
             Request::StepCount => Ok(Reply::StepCount(
-                crate::steps::read(&self.shared.state.borrow().dom).map(|steps| steps.len()),
+                self.declared_steps().map(|steps| steps.len()),
             )),
             Request::Settle => self.settle_timers().map(Reply::Count),
             Request::AdvanceFrame(ms) => self.advance_frame(ms).map(Reply::NextFrame),
@@ -2581,8 +2584,15 @@ impl Worker {
         }
     }
 
+    fn declared_steps(&self) -> Result<Rc<[Step]>, String> {
+        if let Some(steps) = &self.replay_steps {
+            return Ok(Rc::clone(steps));
+        }
+        crate::steps::read(&self.shared.state.borrow().dom).map(Rc::from)
+    }
+
     fn run_steps(&mut self, count: usize) -> Result<Result<bool, String>, String> {
-        let steps = match crate::steps::read(&self.shared.state.borrow().dom) {
+        let steps = match self.declared_steps() {
             Ok(steps) => steps,
             Err(e) => return Ok(Err(e)),
         };
@@ -2608,7 +2618,7 @@ impl Worker {
     }
 
     fn run_step(&mut self, index: usize) -> Result<Result<bool, String>, String> {
-        let steps = match crate::steps::read(&self.shared.state.borrow().dom) {
+        let steps = match self.declared_steps() {
             Ok(steps) => steps,
             Err(e) => return Ok(Err(e)),
         };
@@ -2619,6 +2629,8 @@ impl Worker {
                 steps.len()
             )));
         };
+        // 与参考端一致，交互脚本改写 fl-steps 元素不能改变尚未执行的动作。
+        self.replay_steps.get_or_insert_with(|| Rc::clone(&steps));
         Ok(match self.interact(step, false)? {
             Ok(true) => Ok(true),
             Ok(false) => Err(format!("第 {} 步未匹配元素", index + 1)),
