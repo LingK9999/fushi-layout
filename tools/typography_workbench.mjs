@@ -553,7 +553,81 @@ function deltaBadge(baseVal, pubVal, lowerIsBetter) {
   return `<span class="badge ${cls}">${label} (${sign}${fmtNum(diff, 2)})</span>`;
 }
 
-function renderOverlaySvg(analysis, hasBackdropPng) {
+/**
+ * @param {{x:number,y:number,width:number,height:number}} a
+ * @param {{x:number,y:number,width:number,height:number}} b
+ * @returns {{x:number,y:number,width:number,height:number}}
+ */
+function intersectRects(a, b) {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  return {
+    x, y,
+    width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x),
+    height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y),
+  };
+}
+
+/**
+ * 只限制截图上的词间热力色块。帧没有 DOM 路径，必须能唯一配对空格簇和字形。
+ * @param {object[]} gaps
+ * @param {object|null} frame
+ * @returns {Map<object, object|null>}
+ */
+function wordGapClips(gaps, frame) {
+  const clips = new Map();
+  if (!Array.isArray(frame?.commands) || Array.isArray(frame.items)
+      || !frame.commands.some(c => c?.clip?.rect)) return clips;
+
+  const byLeft = new Map();
+  for (const gap of gaps) {
+    if (gap.kind !== 'space') continue;
+    if (!byLeft.has(gap.x)) byLeft.set(gap.x, []);
+    byLeft.get(gap.x).push(gap);
+  }
+
+  // null 表示没有裁剪，undefined 表示无法从当前图层可靠推断矩形。
+  const stack = [null];
+  for (const cmd of frame.commands) {
+    const parent = stack.at(-1);
+    if (/^push(?:_|$)/.test(cmd?.op)) {
+      const clip = cmd.clip;
+      const square = clip?.radii == null || (Array.isArray(clip.radii) &&
+        clip.radii.every(pair => Array.isArray(pair) && pair.every(v => v === 0)));
+      if (parent === undefined || cmd.op !== 'push' || clip?.transform || !square) {
+        stack.push(undefined);
+      } else if (!clip) {
+        stack.push(parent);
+      } else if (isFiniteRect(clip.rect)) {
+        stack.push(parent ? intersectRects(parent, clip.rect) : clip.rect);
+      } else {
+        stack.push(undefined);
+      }
+    } else if (cmd?.op === 'pop') {
+      if (stack.length === 1) return new Map();
+      stack.pop();
+    } else if (cmd?.op === 'glyph_run' && Array.isArray(cmd.glyphs)) {
+      const horizontal = !cmd.linear || (cmd.linear[0] > 0 && cmd.linear[1] === 0 && cmd.linear[3] > 0);
+      for (const g of cmd.glyphs) {
+        if (!Number.isFinite(g?.x) || !Number.isFinite(g.y) || !Number.isFinite(g.x_advance) || g.x_advance <= 0) continue;
+        // 对应 horizontal_line.rs 中字素簇左右边界的 floor_layout_unit / ceil_layout_unit。
+        // 只用于关联转储，度量和热力分级仍取原始布局数据。
+        const left = Math.floor(g.x * 64) / 64;
+        const right = Math.ceil((g.x + g.x_advance) * 64) / 64;
+        const hits = byLeft.get(left)?.filter(gap =>
+          gap.x + gap.width === right && g.y >= gap.y && g.y < gap.y + gap.height);
+        if (!hits?.length) continue;
+        for (const gap of hits) {
+          const unique = hits.length === 1 && !clips.has(gap);
+          clips.set(gap, unique && horizontal && !g.y_advance ? parent ?? null : null);
+        }
+      }
+    }
+  }
+  return stack.length === 1 ? clips : new Map();
+}
+
+function renderOverlaySvg(analysis, hasBackdropPng, clips) {
   const vw = Math.max(1, analysis.meta?.viewport?.width ?? 480);
   const vh = Math.max(1, analysis.meta?.viewport?.height ?? 640);
 
@@ -593,12 +667,17 @@ function renderOverlaySvg(analysis, hasBackdropPng) {
   // 图层 2：字距拉伸热力色块（normal / loose / overstretched）。
   const heatParts = [];
   for (const gap of analysis.spacingGaps ?? []) {
+    const clip = clips.get(gap);
+    const cell = clip ? intersectRects(gap, clip) : gap;
+    if (clip && (cell.width <= 0 || cell.height <= 0)) continue;
+    const width = clip ? cell.width : Math.max(1, gap.width);
+    const height = clip ? cell.height : Math.max(2, gap.height);
     const cls = `heat-${gap.level}`;
     const title = escapeHtml(
       `行 ${gap.lineIndex + 1} · ${gap.kind === 'space' ? '词间空白' : '字间空隙'} ${fmtNum(gap.gapPx, 1)}px (${fmtNum(gap.stretchRatio, 2)}x, ${gap.level})`,
     );
     heatParts.push(
-      `<rect x="${fmtNum(gap.x)}" y="${fmtNum(gap.y)}" width="${fmtNum(Math.max(1, gap.width))}" height="${fmtNum(Math.max(2, gap.height))}" class="heat-cell ${cls}"><title>${title}</title></rect>`,
+      `<rect x="${fmtNum(cell.x)}" y="${fmtNum(cell.y)}" width="${fmtNum(width)}" height="${fmtNum(height)}" class="heat-cell ${cls}"><title>${title}</title></rect>`,
     );
   }
 
@@ -647,6 +726,10 @@ function renderPanel(side, analysis, defaultLabel) {
   const imgHtml = imgSrc
     ? `<img class="stage-img" src="${escapeHtml(imgSrc)}" width="${fmtNum(vw, 0)}" height="${fmtNum(vh, 0)}" alt="${label}" />`
     : '';
+  const clips = imgSrc ? wordGapClips(analysis.spacingGaps ?? [], side.frame) : new Map();
+  const clipNote = [...clips.values()].some(Boolean)
+    ? '<p class="clip-note">已匹配的词间色块按帧内矩形裁剪，宽度提示和指标按完整排版计算。</p>'
+    : '';
   return `<div class="panel">
     <div class="panel-head">
       <strong>${label}</strong>
@@ -654,8 +737,8 @@ function renderPanel(side, analysis, defaultLabel) {
     </div>
     <div class="stage" style="aspect-ratio: ${fmtNum(vw, 0)} / ${fmtNum(vh, 0)};">
       ${imgHtml}
-      ${renderOverlaySvg(analysis, Boolean(imgSrc))}
-    </div>
+      ${renderOverlaySvg(analysis, Boolean(imgSrc), clips)}
+    </div>${clipNote}
   </div>`;
 }
 
@@ -832,6 +915,7 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
     display: block;
   }
   .stage-img { object-fit: contain; object-position: top left; }
+  .clip-note { margin: 0; padding: 8px 12px; color: #475569; font-size: 13px; }
   .wire-block { fill: #f9fafb; stroke: #d6dde6; stroke-width: 1; }
   .wire-line { fill: rgba(29, 95, 208, 0.08); stroke: rgba(29, 95, 208, 0.25); stroke-width: 0.75; }
   .grid-baseline { stroke: rgba(29, 95, 208, 0.55); stroke-width: 1; stroke-dasharray: 4 3; }

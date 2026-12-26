@@ -334,6 +334,68 @@ test('renderWorkbenchHtml 生成自包含交互式 SVG 叠加层报告并严格�
   assert.ok(html.includes(escapeHtml('日文小说 <img src=x onerror=alert(2)>')));
 });
 
+test('截图中的词间热力色块遵守嵌套矩形裁剪，完整排版统计和无图报告不变', () => {
+  const rect = { x: 0, y: 0, width: 100, height: 120 };
+  const clusters = [0, 30, 60, 90].flatMap((y, i) => [
+    makeCluster(3 * i, 'A', 0, y, 20),
+    makeCluster(3 * i + 1, ' ', 20, y, 20),
+    makeCluster(3 * i + 2, 'B', 40, y, 20),
+  ]);
+  const dump = { root: { tag: 'p', rect, texts: [{ clusters }] } };
+  const line = y => ({ op: 'glyph_run', font_size: 20, glyphs: [{ x: 20, y: y + 16, x_advance: 20 }] });
+  const frame = { schema: 'fl-display/2', dpr: 2, commands: [
+    { op: 'push', clip: { rect: { x: 0, y: 0, width: 34, height: 53 } } },
+    { op: 'push', clip: { rect: { x: 24, y: 4, width: 20, height: 26.5 } } },
+    line(0), line(30), { op: 'pop' }, line(60), { op: 'pop' }, line(90),
+  ] };
+  const saved = structuredClone(frame);
+  const analysis = analyzeLayoutDump(dump, frame);
+  assert.deepEqual(analysis.baselineYs, [16, 46, 76, 106]);
+  assert.equal(analysis.metrics.spacingCounts.overstretched, 4);
+  const html = renderWorkbenchHtml({ cases: [{
+    baseline: { dump, frame }, publication: { dump, frame, pngPath: 'actual.png' },
+  }] });
+  const cells = [...html.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" class="heat-cell/g)];
+  assert.deepEqual(cells.map(m => m.slice(1).map(Number)), [
+    [20, 0, 20, 20], [20, 30, 20, 20], [20, 60, 20, 20], [20, 90, 20, 20],
+    [24, 4, 10, 16], [24, 30, 10, 0.5], [20, 90, 20, 20],
+  ]);
+  assert.equal((html.match(/行 2 · 词间空白 20.0px/g) ?? []).length, 2);
+  assert.equal((html.match(/class="clip-note"/g) ?? []).length, 1);
+  assert.deepEqual(analyzeLayoutDump(dump, frame), analysis);
+  assert.deepEqual(frame, saved);
+});
+
+test('词间裁剪仅匹配唯一的字形前进区间，歧义、非矩形与未匹配输入保留布局标记', () => {
+  const rect = { x: 0, y: 0, width: 120, height: 40 };
+  const clusters = [
+    makeCluster(0, 'A', 0, 0, 29.3125),
+    makeCluster(1, ' ', 29.3125, 0, 3.65625),
+    makeCluster(2, 'B', 32.96875, 0, 15),
+  ];
+  const dump = { root: { tag: 'p', rect, texts: [{ clusters }] } };
+  const run = { op: 'glyph_run', glyphs: [{ x: 29.326, y: 15, x_advance: 3.64 }] };
+  const clip = { rect: { x: 50, y: 0, width: 20, height: 20 } };
+  const push = { op: 'push', clip };
+  const pop = { op: 'pop' };
+  const count = commands => {
+    const side = { dump, frame: { schema: 'fl-display/2', commands }, pngPath: 'page.png' };
+    const html = renderWorkbenchHtml({ cases: [{ baseline: side, publication: side }] });
+    return (html.match(/class="heat-cell/g) ?? []).length;
+  };
+  assert.equal(count([push, run, pop]), 0);
+  assert.equal(count([push, { op: 'push', clip: null }, run, pop, pop]), 0);
+  assert.equal(count([push, { ...run, linear: [0, 1, -1, 0] }, pop]), 2);
+  assert.equal(count([{ op: 'push', clip: { ...clip, transform: [1, 0, 0, 1, 5, 2] } }, run, pop]), 2);
+  assert.equal(count([push, run, pop, run]), 2);
+  assert.equal(count([push, { ...run, glyphs: [{ x: 29.326, y: 15, x_advance: 4 }] }, pop]), 2);
+  assert.equal(count([push, { ...run, glyphs: [{ x: 29.326, y: 24, x_advance: 3.64 }] }, pop]), 2);
+  assert.equal(count([{ op: 'push_path' }, run, pop]), 2);
+  assert.equal(count([{ op: 'push', clip: { ...clip, radii: [[5, 5]] } }, run, pop]), 2);
+  assert.equal(count([{ op: 'push_transform' }, push, run, pop, pop]), 2);
+  assert.equal(count([push, run]), 2);
+});
+
 test('parseCliArgs 与离线 runCli 端到端生成报告并在结束时清理临时目录', () => {
   assert.throws(() => parseCliArgs([]), /--out/);
   assert.throws(() => parseCliArgs(['--out', 'a.html', '--unknown']), /未知参数/);
