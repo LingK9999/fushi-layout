@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -390,21 +391,43 @@ test('工作台窄屏与缩放时页面不横溢，保留完整表格、图层�
   const { Cdp, createPageTarget, evaluateString, launch, waitEmulatedMetrics } =
     await import('../conformance/reference/extract.mjs');
   const { proc, transport, profile } = await launch(chrome, 30000);
+  let cdp;
   t.after(async () => {
-    transport.close();
-    proc.kill();
-    if (proc.exitCode === null && proc.signalCode === null) await new Promise(resolve => proc.once('exit', resolve));
-    rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+    // 先由 Chromium 结束渲染进程并释放临时目录，避免 Windows 文件仍被子进程占用。
+    const forceExit = setTimeout(() => proc.kill(), 5000);
+    try {
+      if (cdp) await cdp.send('Browser.close', {}, undefined, 5000).catch(() => {});
+      else proc.kill();
+      transport.close();
+      if (proc.exitCode === null && proc.signalCode === null) {
+        await new Promise(resolve => proc.once('exit', resolve));
+      }
+    } finally {
+      clearTimeout(forceExit);
+    }
+    await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
   });
-  const cdp = await Cdp.connect(transport, 30000);
+  cdp = await Cdp.connect(transport, 30000);
   const targetId = await createPageTarget(cdp);
   const { sessionId: sid } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const evaluate = (/** @type {string} */ js) => evaluateString(cdp, sid, js);
   const rect = { x: 0, y: 0, width: 360, height: 640 };
   const clusters = [270, 325].map(x => ({ text: '字', rects: [{ x, y: 20, width: 20, height: 20 }] }));
-  const side = { dump: { schema: 'fl-tree/2', root: { tag: 'p', rect, texts: [{ clusters }] } } };
+  const longName = 'sample'.repeat(32);
+  const side = {
+    label: longName + '-mode',
+    dump: {
+      schema: 'fl-tree/2',
+      meta: { engine: longName + '-engine' },
+      root: { tag: 'p', rect, texts: [{ clusters }] },
+    },
+  };
   const html = renderWorkbenchHtml({
-    cases: [{ name: 'sample'.repeat(32), baseline: side, publication: side }],
+    title: longName + '-title',
+    cases: [
+      { name: longName, description: longName + '-description', baseline: side, publication: side },
+      { name: '第二个用例', baseline: side, publication: side },
+    ],
   });
   await evaluate(`document.open(); document.write(${JSON.stringify(html)}); document.close(); "ok"`);
   for (const [width, zoom] of [[320, 1], [390, 1], [500, 1.25], [640, 2], [1280, 1]]) {
@@ -417,12 +440,18 @@ test('工作台窄屏与缩放时页面不横溢，保留完整表格、图层�
       const [first, second] = grid.children;
       const table = document.querySelector('table');
       const container = table.parentElement;
+      const regions = [...document.querySelectorAll('.metrics-scroll')];
+      const names = regions.map(region => region.getAttribute('aria-label'));
+      const panelOverflow = [...document.querySelectorAll('.panel-head')]
+        .some(head => head.scrollWidth > head.clientWidth);
       container.scrollLeft = container.scrollWidth;
       const endVisible = table.getBoundingClientRect().right <= container.getBoundingClientRect().right + 1;
-      const button = document.querySelector('[data-toggle=heatmap]').getBoundingClientRect();
+      const toggle = document.querySelector('[data-toggle=heatmap]');
+      toggle.scrollIntoView({ block: 'center' });
+      const button = toggle.getBoundingClientRect();
       return JSON.stringify({
         width: innerWidth, overflow: document.documentElement.scrollWidth - innerWidth,
-        gridOverflow: grid.scrollWidth - grid.clientWidth, endVisible,
+        gridOverflow: grid.scrollWidth - grid.clientWidth, panelOverflow, endVisible, names,
         columns: first.offsetTop === second.offsetTop ? 2 : 1,
         x: button.x + button.width / 2, y: button.y + button.height / 2,
       });
@@ -430,7 +459,9 @@ test('工作台窄屏与缩放时页面不横溢，保留完整表格、图层�
     assert.equal(state.width, width);
     assert.equal(state.overflow, 0, `视口 ${width}，缩放 ${zoom}`);
     assert.equal(state.gridOverflow, 0);
+    assert.equal(state.panelOverflow, false);
     assert.ok(state.endVisible);
+    assert.deepEqual(state.names, [longName + '的排版指标', '第二个用例的排版指标']);
     assert.equal(state.columns, width === 1280 ? 2 : 1);
     for (const hidden of [true, false]) {
       for (const type of ['mousePressed', 'mouseReleased']) {
@@ -440,6 +471,37 @@ test('工作台窄屏与缩放时页面不横溢，保留完整表格、图层�
       }
       assert.equal(await evaluate("String(document.querySelector('[data-layer=heatmap]').getClientRects().length === 0)"),
         String(hidden));
+    }
+    if (width === 320) {
+      assert.equal(await evaluateString(cdp, sid, `new Promise(resolve => {
+        const container = document.querySelector('.metrics-scroll');
+        container.scrollLeft = 0;
+        container.scrollIntoView({ block: 'center' });
+        container.focus({ preventScroll: true });
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          resolve(String(document.activeElement === container));
+        }));
+      })`, { awaitPromise: true }), 'true');
+      const key = { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 };
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key }, sid);
+      try {
+        const scroll = JSON.parse(await evaluateString(cdp, sid, `new Promise(resolve => {
+          const deadline = performance.now() + 2500;
+          const container = document.querySelector('.metrics-scroll');
+          function check() {
+            if (container.scrollLeft > 0 || performance.now() >= deadline) {
+              resolve(JSON.stringify({ tableX: container.scrollLeft, pageX: window.scrollX }));
+            } else {
+              requestAnimationFrame(check);
+            }
+          }
+          check();
+        })`, { awaitPromise: true }));
+        assert.ok(scroll.tableX > 0, '方向键应滚动指标表');
+        assert.equal(scroll.pageX, 0, '方向键不应横移整页');
+      } finally {
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }, sid);
+      }
     }
     // 用原始 CSS 坐标推算热区中心。滚动只改变纵坐标，不能靠横向滚动移入视口。
     assert.equal(await evaluate(`(() => {

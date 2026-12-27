@@ -683,7 +683,7 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
         <h2>${caseName}</h2>
         ${description}
       </header>
-      <div class="metrics-scroll" role="region" aria-label="排版指标，可横向滚动" tabindex="0">
+      <div class="metrics-scroll" role="region" aria-label="${caseName}的排版指标" tabindex="0">
       <table class="metrics-table" aria-label="V2 排版量化指标对比表">
         <thead>
           <tr>
@@ -815,6 +815,8 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
   }
   .panel-head {
     display: flex;
+    flex-wrap: wrap;
+    column-gap: 8px;
     justify-content: space-between;
     align-items: center;
     padding: 8px 12px;
