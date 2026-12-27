@@ -403,22 +403,34 @@ test('两轴前进量共存时停用整页横排指标，保留页面和另一�
   assert.doesNotMatch(html, /<table|优于基线|持平|需关注/);
 });
 
-test('文字变换只在所在分组生效，旋转水平字形不能当作竖排前进量', () => {
+test('分组内的局部前进量不证明书写方向，直接侧转的字形可停止横排评分', () => {
   const dump = createPublicationDump();
   const run = createPublicationFrame().commands[0];
   const rotate = { op: 'push_transform', matrix: [0, -1, 100, 1, 0, 0, 0, 0, 1] };
   const pop = { op: 'pop' };
   const analyze = (...commands) => analyzeLayoutDump(dump, { schema: 'fl-display/2', commands });
   const rotated = analyze(rotate, { op: 'push' }, { op: 'push_effect' }, pop, run, pop, pop);
-  assert.equal(rotated.flowEvidence, 'transformed');
-  assert.equal(rotated.metrics, null);
-  assert.equal(analyze({ ...run, linear: [0, 1, -1, 0] }).flowEvidence, 'transformed');
+  assert.equal(rotated.flowEvidence, 'unverified');
+  assert.ok(rotated.metrics);
+  const groupedVertical = analyze(rotate, {
+    ...run, glyphs: [{ x: 10, y: 10, x_advance: 0, y_advance: 16 }],
+  }, pop);
+  assert.equal(groupedVertical.flowEvidence, 'unverified');
+  const sideways = analyze({ ...run, linear: [0, 1, -1, 0] });
+  assert.equal(sideways.flowEvidence, 'nonhorizontal-glyph-axis');
+  assert.equal(sideways.metrics, null);
+  const incompleteSideways = analyze({ ...run, linear: [0, 1, -1, 0], glyphs: [{ x: 10, y: 10 }] });
+  assert.equal(incompleteSideways.flowEvidence, 'unverified');
+  assert.ok(incompleteSideways.metrics);
   const plain = analyze(rotate, { op: 'box' }, pop, { ...run, linear: [1, 0, -0.25, 1] });
   assert.equal(plain.flowEvidence, 'horizontal-advances');
   assert.equal(plain.metrics.lineCount, 4);
   const page = { analysis: plain };
   const html = renderWorkbenchHtml({ cases: [{ baseline: page, publication: page }] });
   assert.ok(html.includes('持平'));
+  const uncertain = renderWorkbenchHtml({ cases: [{ baseline: page, publication: { analysis: rotated } }] });
+  assert.ok(uncertain.includes('方向未核实'));
+  assert.doesNotMatch(uncertain, /优于基线|持平|需关注/);
   assert.equal(analyze({ ...run, linear: undefined }).flowEvidence, 'unverified');
 });
 

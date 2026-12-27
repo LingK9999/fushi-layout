@@ -81,7 +81,7 @@ function dedupSorted(values, tol = 1e-3) {
  * 帧里没有字形到 DOM 块的归属。纵中横也会产生两轴前进量，因此只报告绘制证据，
  * 不从字形、矩形长宽或矩阵 variant 推断某个块的 CSS writing-mode。
  * @param {object|null} frame
- * @returns {'unverified'|'horizontal-advances'|'vertical-advances'|'mixed-advances'|'transformed'}
+ * @returns {'unverified'|'horizontal-advances'|'vertical-advances'|'mixed-advances'|'nonhorizontal-glyph-axis'}
  */
 function inspectFlow(frame) {
   const legacy = Array.isArray(frame?.items);
@@ -110,20 +110,26 @@ function inspectFlow(frame) {
     }
     if (op !== 'glyph_run' && op !== 'glyph_stroke') continue;
     if (!Array.isArray(item.glyphs) || !item.glyphs.length) continue;
-    // 字形斜体的横向剪切 c 不改变行进轴，侧转字形的 b 则非零。
     const linear = item.linear;
-    if (stack.at(-1)) return 'transformed';
-    if (!Array.isArray(linear) || linear.length !== 4 || !linear.every(Number.isFinite)) {
+    // 变换分组内的前进量是局部坐标，不能当成视口中的文字轴。
+    if (stack.at(-1)) {
       incomplete = true;
-    } else if (linear[1] !== 0 || linear[0] <= 0 || linear[3] <= 0) {
-      return 'transformed';
+      continue;
     }
+    const hasLinear = Array.isArray(linear) && linear.length === 4 && linear.every(Number.isFinite);
+    if (!hasLinear) incomplete = true;
     for (const glyph of item.glyphs) {
       const x = glyph?.x_advance;
       const y = glyph?.y_advance;
-      if (!Number.isFinite(x) || !Number.isFinite(y)) incomplete = true;
-      if (Number.isFinite(x) && x !== 0) horizontal = true;
-      if (Number.isFinite(y) && y !== 0) vertical = true;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        incomplete = true;
+        continue;
+      }
+      if (x === 0 && y === 0) continue;
+      // 斜体的横向剪切 c 不改变行进轴，侧转字形的 b 则非零。
+      if (hasLinear && linear[1] !== 0) return 'nonhorizontal-glyph-axis';
+      if (x !== 0) horizontal = true;
+      if (y !== 0) vertical = true;
     }
   }
   if (vertical) return horizontal ? 'mixed-advances' : 'vertical-advances';
@@ -183,7 +189,7 @@ function classifyStretchLevel(kind, gapPx, emSize, nominalSpace) {
 
 /**
  * 解析 `fl-tree/2` 布局转储 JSON（及可选 `DisplayList` / `fl-display/2` 帧 JSON），
- * flowEvidence 只说明字形前进量和变换。横排假设与绘制证据冲突时，
+ * flowEvidence 只说明字形前进量和字形轴。横排假设与绘制证据冲突时，
  * metrics 及行距统计为 null，保留物理块框。方向未核实时保留横排估算。
  */
 export function analyzeLayoutDump(dump, displayListOrFrame = null) {
@@ -729,7 +735,7 @@ function flowNote(evidence) {
   switch (evidence) {
     case 'mixed-advances': return '发现横纵两轴的字形前进量，无法区分横竖混排与纵中横。';
     case 'vertical-advances': return '发现纵向字形前进量，无法按横排分析。';
-    case 'transformed': return '文字绘制轴发生变换，无法按横排分析。';
+    case 'nonhorizontal-glyph-axis': return '发现非横向的字形轴，无法按横排分析。';
     case 'horizontal-advances': return '';
     default: return '方向未核实，仅按横排估算。';
   }
@@ -972,7 +978,7 @@ export function renderWorkbenchHtml({ title = 'fushi-layout 排版美学并排�
 }
 
 const USAGE = String.raw`用法：
-  横排指标需要两侧绘制帧核对前进轴；发现纵向前进量或文字转向时，仅保留页面对照。
+  横排指标使用绘制帧核对字形前进轴。发现纵向前进量或非横向的字形轴时，仅保留页面对照。
   模式 A（离线对比已导出的 fl-tree/2 JSON 与可选 PNG / Frame）：
     node tools/typography_workbench.mjs --baseline-json <a.json> --publication-json <b.json> \
       [--baseline-frame <a.frame.json>] [--publication-frame <b.frame.json>] \
