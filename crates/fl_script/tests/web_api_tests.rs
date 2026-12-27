@@ -955,6 +955,53 @@ fn details_coalesce_per_element_and_restart_after_delivery() {
 }
 
 #[test]
+fn details_deliver_queued_state_to_removed_and_reinserted_elements() {
+    let mut s = session(
+        "<details id=a name=g><summary>A</summary></details>\
+         <details id=b name=g><summary>B</summary></details>",
+    );
+    let first = eval(
+        &mut s,
+        r#"
+        var a = document.getElementById('a'), b = document.getElementById('b');
+        var direct = [], captured = [];
+        for (const el of [a, b]) el.addEventListener('toggle', e =>
+          direct.push([e.target.id, e.oldState, e.newState, e.target.isConnected].join('/')));
+        document.addEventListener('toggle', e => captured.push(e.target.id), true);
+        var take = () => JSON.stringify([direct.splice(0), captured.splice(0)]);
+        a.open = true;
+        a.remove();
+        [a.open, a.isConnected, b.open, direct.length, captured.length].join('/')
+        "#,
+    );
+    assert_eq!(first, "true/false/false/0/0");
+    s.settle_timers().unwrap();
+    assert_eq!(eval(&mut s, "take()"), r#"[["a/closed/open/false"],[]]"#);
+
+    let reinsert = eval(
+        &mut s,
+        r#"
+        b.open = true;
+        document.body.insertBefore(a, b);
+        [a.open, a.isConnected, b.open, direct.length, captured.length].join('/')
+        "#,
+    );
+    assert_eq!(reinsert, "false/true/true/0/0");
+    s.settle_timers().unwrap();
+    assert_eq!(
+        eval(&mut s, "take()"),
+        r#"[["b/closed/open/true","a/open/closed/true"],["b","a"]]"#
+    );
+
+    assert_eq!(
+        eval(&mut s, "b.remove(); [b.open,b.isConnected].join('/')"),
+        "true/false"
+    );
+    s.settle_timers().unwrap();
+    assert_eq!(eval(&mut s, "take()"), "[[],[]]");
+}
+
+#[test]
 fn toggle_event_exposes_read_only_state_and_an_optional_element_source() {
     let mut s = session("<details><summary>more</summary></details>");
     let state = eval(
