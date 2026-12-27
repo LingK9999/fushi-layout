@@ -17,6 +17,35 @@ function makeCluster(offset, text, x, y, width, height = 20) {
   return { offset, text, rects: [{ x, y, width, height }] };
 }
 
+test('基线搜索包含上下边界，等字号按原绘制顺序取最后一项', () => {
+  const rect = { x: 0, y: 0, width: 100, height: 160 };
+  const clusters = [10, 50, 90, 130].map((y, i) => makeCluster(i, '甲', 0, y, 20));
+  const root = { tag: 'p', rect, texts: [{ node_index: 0, clusters }] };
+  const runs = [
+    [32, 20], [32, 20], [7.999, 40], [32.001, 40], [8, 20], [21, 8],
+    [48, 19], [48, 18], [72, 19], [71, 18], [109, 20], [95, 10],
+  ];
+  const commands = runs.map(([y, font_size]) => ({ op: 'glyph_run', font_size, glyphs: [{ x: 0, y }] }));
+  const items = runs.map(([baseline_y, font_size]) => ({
+    op: 'glyph_run', baseline_y, font_size, glyphs: [{ x: 400, y: 400 }],
+  }));
+  for (const frame of [{ schema: 'fl-display/2', commands }, { items }]) {
+    assert.deepEqual(analyzeLayoutDump({ root }, frame).baselineYs, [8, 72, 109, 146]);
+  }
+  const reversed = { commands: [...commands].reverse() };
+  assert.deepEqual(analyzeLayoutDump({ root }, reversed).baselineYs, [32, 48, 109, 146]);
+});
+
+test('重叠行可复用同一条基线，空区间仍按行高估算', () => {
+  const rect = { x: 0, y: 0, width: 100, height: 120 };
+  const clusters = [0, 40, 50, 90].map((y, i) => makeCluster(i, '乙', 0, y, 20));
+  const root = { tag: 'p', rect, texts: [{ node_index: 0, clusters }] };
+  const glyphs = [{ x: 0, y: 58 }, { x: 10, y: 52 }];
+  const commands = [{ op: 'glyph_run', font_size: 18, glyphs }];
+  assert.deepEqual(analyzeLayoutDump({ root }, { commands }).baselineYs, [16, 55, 55, 106]);
+  assert.deepEqual(analyzeLayoutDump({ root }, { commands: [] }).baselineYs, [16, 56, 66, 106]);
+});
+
 /** 构造模拟归档基线 fl-tree/2 转储：含 <ruby> 撑裂行距与松散字距河流。 */
 function createBaselineDump() {
   return {
@@ -277,33 +306,6 @@ test('analyzeLayoutDump 兼容旧版 DisplayList 基线输入并识别 <rtc> 副
   assert.equal(rtcOverhangs.length, 2);
   assert.equal(rtcOverhangs[0].overhangPx, 8);
   assert.equal(rtcOverhangs[1].overhangPx, 10);
-});
-
-test('基线搜索包含上下边界，等字号按原绘制顺序取最后一项', () => {
-  const rect = { x: 0, y: 0, width: 100, height: 160 };
-  const clusters = [10, 50, 90, 130].map((y, i) => makeCluster(i, '甲', 0, y, 20));
-  const root = { tag: 'p', rect, texts: [{ node_index: 0, clusters }] };
-  const runs = [
-    [32, 20], [7.999, 40], [32.001, 40], [8, 20], [21, 8],
-    [48, 19], [72, 19], [71, 18], [109, 20], [95, 10],
-  ];
-  const commands = runs.map(([y, font_size]) => ({ op: 'glyph_run', font_size, glyphs: [{ x: 0, y }] }));
-  const items = runs.map(([baseline_y, font_size]) => ({ op: 'glyph_run', baseline_y, font_size }));
-  for (const frame of [{ schema: 'fl-display/2', commands }, { items }]) {
-    assert.deepEqual(analyzeLayoutDump({ root }, frame).baselineYs, [8, 72, 109, 146]);
-  }
-  const reversed = { commands: [...commands].reverse() };
-  assert.deepEqual(analyzeLayoutDump({ root }, reversed).baselineYs, [32, 48, 109, 146]);
-});
-
-test('重叠行可复用同一条基线，空区间仍按行高估算', () => {
-  const rect = { x: 0, y: 0, width: 100, height: 120 };
-  const clusters = [0, 40, 50, 90].map((y, i) => makeCluster(i, '乙', 0, y, 20));
-  const root = { tag: 'p', rect, texts: [{ node_index: 0, clusters }] };
-  const glyphs = [{ x: 0, y: 58 }, { x: 10, y: 52 }];
-  const commands = [{ op: 'glyph_run', font_size: 18, glyphs }];
-  assert.deepEqual(analyzeLayoutDump({ root }, { commands }).baselineYs, [16, 55, 55, 106]);
-  assert.deepEqual(analyzeLayoutDump({ root }, { commands: [] }).baselineYs, [16, 56, 66, 106]);
 });
 
 test('analyzeLayoutDump 拒绝旧版 schema 或缺失 root 的转储', () => {

@@ -329,8 +329,8 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
       let baselineY = null;
       let bestFontSize = -1;
       let bestOrder = -1;
-      const first = lowerBoundBaseline(glyphRuns, topY - 2.0);
-      for (let i = first; i < glyphRuns.length; i++) {
+      const firstCandidate = lowerBoundBaseline(glyphRuns, topY - 2.0);
+      for (let i = firstCandidate; i < glyphRuns.length; i++) {
         const run = glyphRuns[i];
         if (run.baselineY > bottomY + 2.0) break;
         // 等字号仍取原绘制顺序中的最后一项，不能按排序后的 y 决定。
