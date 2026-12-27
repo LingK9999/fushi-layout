@@ -1,12 +1,13 @@
 // 两份公开静态弹窗的双端断点诊断。只读各端自身的文本和断行结果，不按坐标聚类。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint, matrixCliDefaults, matrixVariant } from '../../reference/common.mjs';
 import { Cdp, evaluateString, EXTRACT_JS, extractCase, launch } from '../../reference/extract.mjs';
 import { buildMatrixInjectScript, LAYER_ORDER_ATTR } from '../../reference/matrix_inject.mjs';
+import { resolveExecutable } from '../../reference/proc.mjs';
 
 // 原生行首可能是等价光标位置，如注音前的基字尾。让 Chromium 从该位置选取一个字素，
 // 严格核对两端及文本。不会把该偏移直接当作字素，也不靠偏移加减猜测下一节点。
@@ -149,10 +150,34 @@ export function nativeRows({ trace, dump }) {
   return summarize(all, rows, issues, dump);
 }
 
-async function main(chrome) {
-  if (!chrome) throw Error('请提供 Chromium 可执行文件路径');
+/** @param {string} path */
+function directExecutable(path) {
+  const file = realpathSync(path);
+  if (process.platform === 'win32' && extname(file).toLowerCase() !== '.exe') {
+    throw new Error('Windows 工具必须是可直接启动的 .exe 文件');
+  }
+  accessSync(file, constants.X_OK);
+  // 保留调用名称，Cargo 等工具的代理入口按启动文件名选择命令。
+  return path;
+}
+
+/** @param {string | undefined} configured 由运行者通过 CHROME 配置的本机程序 */
+export function popupChromePath(configured = process.env.CHROME) {
+  if (!configured || !isAbsolute(configured)) throw new Error('请将 CHROME 设为 Chromium 可执行文件的绝对路径');
+  return directExecutable(resolveExecutable(configured));
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+export function popupCargoPath(env = process.env) {
+  // 仅使用显式工具链覆盖或 Cargo 安装目录，禁止从启动目录与 PATH 寻找程序。
+  return directExecutable(resolveExecutable('cargo', { ...env, PATH: '', PATHEXT: '.EXE' }));
+}
+
+async function main() {
+  const chrome = popupChromePath();
+  const cargo = popupCargoPath();
   const repo = fileURLToPath(new URL('../../../', import.meta.url));
-  const log = execFileSync('cargo', ['test', '--locked', '--offline', '-j', '2', '-p', 'fl_engine', '--lib',
+  const log = execFileSync(cargo, ['test', '--locked', '--offline', '-j', '2', '-p', 'fl_engine', '--lib',
     'layout::popup_probe::public_popups', '--', '--exact', '--ignored', '--nocapture'],
     { cwd: repo, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, windowsHide: true });
   const runs = log.split(/\r?\n/).filter(line => line.startsWith('FL_POPUP ')).map(line => JSON.parse(line.slice(9)));
@@ -206,4 +231,7 @@ async function main(chrome) {
   console.log(out);
 }
 
-if (isEntryPoint(import.meta.url)) await main(process.argv[2]);
+if (isEntryPoint(import.meta.url)) {
+  if (process.argv.length > 2) throw new Error('请通过 CHROME 配置 Chromium；本命令不接收位置参数');
+  await main();
+}

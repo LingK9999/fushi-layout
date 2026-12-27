@@ -28,8 +28,10 @@ node conformance/hosts/corpus/report.mjs <manifest.local.json> <fl-conformance �
 
 ```sh
 node --test conformance/hosts/corpus/popup_breaks.test.mjs
-node conformance/hosts/corpus/popup_breaks.mjs <Chrome 可执行文件>
+CHROME="/absolute/path/to/chrome" node conformance/hosts/corpus/popup_breaks.mjs
 ```
+
+PowerShell 中先设置 `$env:CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'`，再运行 `node conformance/hosts/corpus/popup_breaks.mjs`。 `CHROME` 使用你信任的本机 Chromium 可执行文件的绝对路径。Cargo 从 `CARGO`、`FL_CARGO` 或 Cargo 的安装目录读取。使用其他安装位置时请显式设定 Cargo 可执行文件的绝对路径。
 
 工具以 `cargo test --locked --offline -j 2` 运行仅测试构建的探针，记录真实断行后的文本节点和字素下标，由转储器提供源节点位置。Chromium 侧在完成截图后用 `Selection.modify` 查找行首、行尾，从行首向前选择一个字素以核对 UTF-16 边界。两端各自核查所有可见源字素的覆盖和顺序。单栏按源 DOM 逻辑阅读顺序取首个可见字素。生成内容没有源文本锚点。此方法不适用于分页、多栏、竖排、双向重排和交互场景。
 

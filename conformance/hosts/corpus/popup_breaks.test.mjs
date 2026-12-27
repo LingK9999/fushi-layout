@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { browserRows, nativeRows } from './popup_breaks.mjs';
+import { browserRows, nativeRows, popupCargoPath, popupChromePath } from './popup_breaks.mjs';
 
 const point = offset => ['', 0, offset];
 const run = { node_index: 0, clusters: [0, 2, 3].map(offset => ({
@@ -78,4 +81,31 @@ test('两端分别采集到相同行数时仍保留不同的断点', () => {
   } });
   assert.deepEqual(reference.breaks, { lines: [point(0), point(3)], columns: [point(0)] });
   assert.deepEqual(actual.breaks, { lines: [point(0), point(4)], columns: [point(0)] });
+});
+
+test('Chromium 从 CHROME 取现有绝对可执行文件路径', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fl-popup-chrome-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, process.platform === 'win32' ? 'chrome.exe' : 'chrome');
+  assert.throws(() => popupChromePath(''), /CHROME/);
+  assert.throws(() => popupChromePath('chrome'), /绝对路径/);
+  assert.throws(() => popupChromePath(file), /找不到可执行文件/);
+  writeFileSync(file, '', { mode: 0o700 });
+  assert.equal(popupChromePath(file), file);
+});
+
+test('Cargo 使用绝对安装目录或显式覆盖', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fl-popup-cargo-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const name = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
+  const cargoHome = join(dir, 'toolchain');
+  const install = join(cargoHome, 'bin', name);
+  const override = join(dir, name);
+  writeFileSync(override, '', { mode: 0o700 });
+  const env = { CARGO_HOME: cargoHome, PATH: dir };
+  assert.throws(() => popupCargoPath(env), /找不到 cargo/);
+  mkdirSync(join(cargoHome, 'bin'), { recursive: true });
+  writeFileSync(install, '', { mode: 0o700 });
+  assert.equal(popupCargoPath(env), install);
+  assert.equal(popupCargoPath({ ...env, CARGO: override }), override);
 });
