@@ -6,10 +6,10 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 import {
+  assertReaderVerdict,
   assertSafeOut,
   allPrimaryPassed,
   assertSameRender,
-  assertReaderVerdict,
   bucket,
   buildDiag,
   buildSummary,
