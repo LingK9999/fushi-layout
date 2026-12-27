@@ -382,17 +382,27 @@ test('parseCliArgs 与离线 runCli 端到端生成报告并在结束时清理�
 });
 
 test('多用例报告区分空页、间隔不足和有实测依据的零差值', () => {
-  const side = (n) => ({ dump: {
+  const side = (n, paired = true) => ({ dump: {
     schema: 'fl-tree/2',
     root: { tag: 'body', path: '', rect: { x: 0, y: 0, width: 100, height: 200 },
-      texts: [{ node_index: 0, clusters: [0, 30, 60, 100].slice(0, n).map(
-        (y, i) => makeCluster(i, '文', 0, y, 20)) }] },
+      texts: [{ node_index: 0, clusters: [0, 30, 60, 100].slice(0, n).flatMap((y, i) => {
+        const first = makeCluster(2 * i, '文', 0, y, 20);
+        return paired ? [first, makeCluster(2 * i + 1, '字', 20, y, 20)] : [first];
+      }) }] },
   } });
   const empty = analyzeLayoutDump(side(0).dump);
   assert.equal(empty.metrics.avgFillRatio, 0);
   const full = side(3);
+  const unpaired = side(3, false);
+  const measuredSpacing = analyzeLayoutDump(full.dump);
+  const missingSpacing = analyzeLayoutDump(unpaired.dump);
+  assert.equal(measuredSpacing.metrics.maxStretchPx, 0);
+  assert.equal(missingSpacing.metrics.maxStretchPx, 0);
+  assert.equal(measuredSpacing.spacingSampleCount, 3);
+  assert.equal(missingSpacing.spacingSampleCount, 0);
   const cases = [0, 1, 2, 3].map((n) => ({ baseline: side(4), publication: side(n) }));
-  cases.push({ baseline: full, publication: full }, { baseline: side(0), publication: full });
+  cases.push({ baseline: full, publication: full }, { baseline: side(0), publication: full },
+    { baseline: full, publication: unpaired });
   const html = renderWorkbenchHtml({ cases });
   const tables = [...html.matchAll(/<tbody>([\s\S]*?)<\/tbody>/g)].map((m) => m[1]);
   assert.equal(tables.length, cases.length);
@@ -403,6 +413,8 @@ test('多用例报告区分空页、间隔不足和有实测依据的零差值',
   for (const i of [1, 2]) assert.equal(tables[i].match(/>样本不足</g)?.length ?? 0, 1);
   assert.match(tables[3], /优于基线/);
   assert.equal(tables[4].match(/>持平</g)?.length ?? 0, 3);
+  const spacingRow = tables[6].match(/<tr>\s*<td>最大字距拉伸[\s\S]*?<\/tr>/)?.[0];
+  assert.match(spacingRow, /0\.00 px[\s\S]*?<td>—<\/td>[\s\S]*?>样本不足</);
   assert.throws(() => renderWorkbenchHtml({ cases: [{ baseline: full }] }), /缺少/);
 });
 
@@ -423,4 +435,8 @@ test('预分析数据缺失或非有限时不把指标强转为零，其他项�
   const missing = render(undefined);
   assert.equal(missing.match(/>样本不足</g)?.length ?? 0, 3);
   assert.doesNotMatch(missing, /undefined|NaN|— px/);
+  const legacy = { ...analysis };
+  delete legacy.spacingSampleCount;
+  const legacyReport = renderWorkbenchHtml({ cases: [{ baseline: { analysis }, publication: { analysis: legacy } }] });
+  assert.equal(legacyReport.match(/>持平</g)?.length ?? 0, 3);
 });

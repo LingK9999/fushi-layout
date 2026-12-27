@@ -162,6 +162,7 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
   const overhangSpans = [];
   const hangingBoxes = [];
   const blockRects = [];
+  let spacingSampleCount = 0;
 
   function ensureBucket(containerPath, containerRect) {
     if (!containerBuckets.has(containerPath)) {
@@ -405,6 +406,7 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
         const hasRight = i + 1 < raw.items.length;
         if (!hasLeft || !hasRight) continue;
         const { level, stretchRatio } = classifyStretchLevel('space', cur.rect.width, emSize, nominalSpace);
+        spacingSampleCount++;
         spacingGaps.push({
           lineIndex,
           kind: 'space',
@@ -424,6 +426,8 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
         const right = raw.items[i + 1];
         if (left.isSpace || right.isSpace) continue;
         if (left.ruby && right.ruby && left.ruby.path === right.ruby.path) continue;
+        // 即使空隙低于热力标注阈值，也已有一项可用字距观测。
+        spacingSampleCount++;
         const leftEdge = slotRight(left);
         const rightEdge = slotLeft(right);
         const gap = rightEdge - leftEdge;
@@ -498,6 +502,7 @@ export function analyzeLayoutDump(dump, displayListOrFrame = null) {
     lineStepVariance,
     lineStepStdDev,
     spacingGaps,
+    spacingSampleCount,
     rubyBoxes,
     overhangSpans,
     hangingBoxes,
@@ -540,12 +545,16 @@ function reportMetrics(analysis) {
   const hasLines = Number.isSafeInteger(lineCount) && lineCount > 0;
   // 至少两个行距才能比较均匀度。多个段落的总行数不一定能代表实际参与统计的间隔数。
   const intervals = analysis.lineSteps?.length ?? (lineCount - 1);
+  const spacingSamples = analysis.spacingSampleCount;
+  // 旧预分析对象没有观测数，保留按行数判断的行为。
+  const hasSpacingSample = hasLines && (spacingSamples === undefined ||
+    (Number.isSafeInteger(spacingSamples) && spacingSamples > 0));
   return {
     ...m,
     lineCount: fmtCount(lineCount),
     lineStepStdDev: hasLines && intervals >= 2 ? m.lineStepStdDev : undefined,
     avgFillRatio: hasLines && Number.isFinite(m.avgFillRatio) ? m.avgFillRatio : undefined,
-    maxStretchPx: hasLines ? m.maxStretchPx : undefined,
+    maxStretchPx: hasSpacingSample ? m.maxStretchPx : undefined,
   };
 }
 
