@@ -51,7 +51,10 @@ test('窗口移动或重排不影响判定，注音和新附加的界面节点�
   span.texts[0].clusters[0].rects = [{ x: 35, y: 70, width: 20, height: 22 }];
   span.children = [{ tag: 'rt', path: '1/2/0/0', texts: [run(0, '雨')] }];
   body.children.push({ tag: 'aside', path: '1/3', texts: [run(0, '雨')] });
-  assert.ok(check(root));
+  const original = chapter();
+  original.children[1].children.push({ tag: 'datalist', path: '1/4', texts: [run(0, '第一版')] });
+  body.children.push({ tag: 'datalist', path: '1/4', texts: [run(0, '新版')] });
+  assert.ok(check(root, {root: original}));
   span.texts = [];
   assert.equal(check(root), false);
 });
@@ -75,4 +78,25 @@ test('拒绝无正文、跨章节、错误组合和跨浏览器版本的静态�
     { meta: { case_id: caseId, variant, engine: 'chromium/other' } }]) {
     assert.equal(check(chapter(), change), false);
   }
+});
+
+test('同文两处保留书签指定的节点，完整 UTF-16 字素范围在原节点核对', () => {
+  const live = chapter('同文', '同文');
+  const combining = 'e\u0301';
+  const extended = '🧑‍🔬';
+  const text = '雨' + combining + extended + '声';
+  const [first, second] = live.children[1].children.slice(1);
+  for (const block of [first, second]) block.children[0].texts = [run(0, text)];
+  const reference = { schema: SCHEMA, meta: { case_id: caseId, variant, engine }, root: structuredClone(live) };
+  const known = { ...point, offset: 1 + combining.length, cp: extended.codePointAt(0), extent: extended.length };
+  const matches = value => matchesReopenSource(reference, live, value, caseId, variant, engine);
+  assert.ok(matches(known));
+  assert.ok(matches({ ...known, offset: 1, cp: combining.codePointAt(0), extent: combining.length }));
+  for (const wrong of [{ offset: 2, cp: 0x0301, extent: 1 }, { offset: known.offset + 2 },
+    { extent: 2 }, { node: 1 }]) assert.equal(matches({ ...known, ...wrong }), false);
+  const otherOccurrence = { ...known, path: first.children[0].path };
+  const saved = { ...record, offset: known.offset };
+  const restore = p => restoredFromDisk(saved, { total: 8, points: [p], mismatch: false }, 8);
+  assert.ok(restore(known));
+  assert.equal(restore(otherOccurrence), false);
 });

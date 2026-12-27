@@ -1,7 +1,10 @@
 // 只核对同一渲染批次内的冷启动。位置和正文都必须匹配，不按标题或相同短语另找落点。
 import { SCHEMA } from '../../reference/common.mjs';
 
-/** @typedef {{path:string, node:number, offset:number, cp:number}} Point */
+const nonContentTags = new Set(['rt', 'rp', 'rtc', 'style', 'script', 'template', 'noscript',
+  'title', 'noembed', 'noframes', 'datalist']);
+
+/** @typedef {{path:string, node:number, offset:number, cp:number, extent?:number}} Point */
 
 /** 在正文中按原 DOM 坐标索引文本，排除注音等非正文子树。几何会随滚动发生变化。
  * @param {any} root @param {Point} point @returns {Map<string,string>|null} */
@@ -12,15 +15,17 @@ function sourceNodes(root, point) {
   let hits = 0;
   /** @param {any} el @returns {boolean} */
   function visit(el) {
-    if (['rt', 'rp', 'rtc', 'style', 'script', 'template', 'noscript'].includes(el.tag)) return true;
+    if (nonContentTags.has(el.tag)) return true;
     for (const run of el.texts ?? []) {
       const key = el.path + ':' + run.node_index;
       if (nodes.has(key)) return false;
+      const target = el.path === point.path && run.node_index === point.node;
       let text = '';
       for (const cluster of run.clusters) {
         if (cluster.offset !== text.length || typeof cluster.text !== 'string' || !cluster.text) return false;
-        if (el.path === point.path && run.node_index === point.node && cluster.offset === point.offset &&
-            cluster.text.codePointAt(0) === point.cp && cluster.rects.some(r => r.width > 0 && r.height > 0)) hits++;
+        if (target && cluster.offset === point.offset && cluster.text.codePointAt(0) === point.cp &&
+            (point.extent === undefined || cluster.text.length === point.extent) &&
+            cluster.rects.some(r => r.width > 0 && r.height > 0)) hits++;
         text += cluster.text;
       }
       nodes.set(key, text);
