@@ -184,7 +184,7 @@ function writeJson(p, v) {
  * @returns {void}
  */
 function writeAtomic(p, text) {
-  const tmp = `${p}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  const tmp = `${p}.${process.pid}.${crypto.randomUUID()}.tmp`;
   writeFileSync(tmp, text);
   renameSync(tmp, p);
 }
